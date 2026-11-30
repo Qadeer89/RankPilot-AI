@@ -1,0 +1,36 @@
+import { expect, test } from "@playwright/test";
+import { SITE } from "./support/fakeApi";
+
+const ORG = "00000000-0000-4000-8000-000000000001";
+const summary = { id: "d1", keyword: "topic one", content_type: "blog_post", title: "All about topic one", slug: "topic-one", meta_description: "Meta", status: "needs_review", open_questions: ["[CONFIRM: phone number]"], internal_link_topics: ["services"], created_at: "2026-11-30T10:00:00Z", reviewed_at: null, review_note: null, words: 420 };
+
+async function open(page: import("@playwright/test").Page) {
+  const reviewed: string[] = [];
+  await page.addInitScript(() => localStorage.setItem("rankpilot_access_token", "test-token"));
+  await page.route("**/api/v1/**", (route) => {
+    const p = new URL(route.request().url()).pathname;
+    const h = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: h });
+    let json: unknown = { detail: "x" };
+    if (p.endsWith("/me")) json = { user: { id: "u1", email: "o@example.com", is_platform_admin: false, is_super_admin: false, email_verified: true }, organizations: [{ id: ORG, name: "Org", slug: "org", role: "owner" }] };
+    else if (p.endsWith("/content-drafts")) json = { items: [summary] };
+    else if (p.endsWith("/review")) { reviewed.push(route.request().postData() ?? ""); json = { ...summary, status: "approved", body_markdown: "## Hi\n\nBody [CONFIRM: phone number]" }; }
+    else if (p.endsWith("/content-drafts/d1")) json = { ...summary, body_markdown: "## Hi\n\nBody [CONFIRM: phone number]" };
+    return route.fulfill({ status: 200, contentType: "application/json", headers: h, body: JSON.stringify(json) });
+  });
+  await page.goto(`/dashboard/websites/${SITE}/drafts`);
+  return reviewed;
+}
+
+test("drafts are listed with what needs confirming, and approving never claims anything was published", async ({ page }) => {
+  const reviewed = await open(page);
+  await expect(page.getByText("All about topic one")).toBeVisible();
+  await expect(page.getByText("1 detail(s) need your confirmation")).toBeVisible();
+  await page.getByRole("button", { name: "Open draft" }).click();
+  await expect(page.getByTestId("draft")).toContainText("[CONFIRM: phone number]");
+  await page.getByRole("button", { name: "Approve draft" }).click();
+  await expect.poll(() => reviewed.length).toBe(1);
+  expect(reviewed[0]).toContain("approve");
+  await expect(page.getByTestId("draft")).toContainText("Approved");
+  await expect(page.getByTestId("draft")).not.toContainText("Published");
+});

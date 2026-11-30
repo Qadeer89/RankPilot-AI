@@ -1,0 +1,100 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import {
+  ApiError, ContentDraft, ContentDraftSummary, MeResponse, getContentDraft, getMe, listContentDrafts, reviewContentDraft,
+} from "@/lib/api";
+import { getToken } from "@/lib/auth";
+import styles from "./drafts.module.css";
+
+const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong. Try again.");
+const LABEL: Record<string, string> = { needs_review: "Needs your review", approved: "Approved", rejected: "Rejected", published: "Published" };
+
+export default function DraftsPage() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const websiteId = params.id;
+  const [token] = useState(() => getToken());
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const orgId = me?.organizations[0]?.id;
+  const [items, setItems] = useState<ContentDraftSummary[] | null>(null);
+  const [open, setOpen] = useState<ContentDraft | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!token) { router.push("/login"); return; }
+    getMe(token).then(setMe).catch((e) => { if (e instanceof ApiError && e.status === 401) router.push("/login"); else setError(msg(e)); });
+  }, [token, router]);
+
+  const load = useCallback(() => {
+    if (!token || !orgId) return;
+    listContentDrafts(token, orgId, websiteId).then((r) => setItems(r.items)).catch((e) => setError(msg(e)));
+  }, [token, orgId, websiteId]);
+  useEffect(() => { load(); }, [load]);
+
+  async function show(id: string) {
+    if (!token || !orgId) return;
+    try { setOpen(await getContentDraft(token, orgId, websiteId, id)); setError(null); } catch (e) { setError(msg(e)); }
+  }
+  async function review(decision: "approve" | "reject") {
+    if (!token || !orgId || !open) return;
+    setBusy(true);
+    try { setOpen(await reviewContentDraft(token, orgId, websiteId, open.id, decision)); setError(null); load(); } catch (e) { setError(msg(e)); } finally { setBusy(false); }
+  }
+  function download() {
+    if (!open) return;
+    const text = `---\ntitle: ${open.title}\nslug: ${open.slug}\ndescription: ${open.meta_description}\n---\n\n${open.body_markdown}\n`;
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = `${open.slug}.md`; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <main className={styles.page}>
+      <div className={styles.container}>
+        <Link href={`/dashboard/websites/${websiteId}`} className={styles.back}>← Back to project</Link>
+        <h1>New page drafts</h1>
+        <p className={styles.meta}>RankPilot researches topics for this site automatically and writes first drafts. Nothing is published to your website by this page: review, edit and publish a draft yourself, or approve it to keep it as ready.</p>
+        {error && <div className={styles.error} role="alert">{error}</div>}
+        {items && items.length === 0 && <p className={styles.note} data-testid="no-drafts">No drafts yet. They appear here after the next daily growth run, once topic ideas exist.</p>}
+        {!open && items?.map((d) => (
+          <section key={d.id} className={styles.card} aria-label={d.title}>
+            <h2>{d.title}</h2>
+            <p className={styles.meta}><span className={styles.badge}>{LABEL[d.status]}</span> Keyword: {d.keyword ?? "—"} · {d.words} words · /{d.slug}</p>
+            {d.open_questions.length > 0 && <p className={styles.warn}>{d.open_questions.length} detail(s) need your confirmation before using this.</p>}
+            <div className={styles.actions}><button className={styles.btn} onClick={() => show(d.id)}>Open draft</button></div>
+          </section>
+        ))}
+        {open && (
+          <article className={styles.card} data-testid="draft">
+            <button className={styles.btn} style={{ alignSelf: "flex-start" }} onClick={() => setOpen(null)}>← All drafts</button>
+            <h2>{open.title}</h2>
+            <p className={styles.meta}><span className={styles.badge}>{LABEL[open.status]}</span> /{open.slug} · {open.words} words</p>
+            <p className={styles.meta}>Meta description: {open.meta_description || "—"}</p>
+            {open.open_questions.length > 0 && (
+              <div className={styles.warn}>
+                <strong>Confirm before using:</strong>
+                <ul>{open.open_questions.map((q) => <li key={q}>{q}</li>)}</ul>
+              </div>
+            )}
+            {open.internal_link_topics.length > 0 && <p className={styles.meta}>Suggested internal links to: {open.internal_link_topics.join(", ")}</p>}
+            <div className={styles.body}>{open.body_markdown}</div>
+            <div className={styles.actions}>
+              {open.status === "needs_review" && (
+                <>
+                  <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy} onClick={() => review("approve")}>Approve draft</button>
+                  <button className={styles.btn} disabled={busy} onClick={() => review("reject")}>Reject</button>
+                </>
+              )}
+              <button className={styles.btn} onClick={download}>Download as Markdown</button>
+            </div>
+          </article>
+        )}
+      </div>
+    </main>
+  );
+}

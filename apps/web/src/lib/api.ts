@@ -2179,3 +2179,25 @@ export type IntelRun = { computed_at?: string; formula_version?: string; score?:
 export type IntelResponse = { latest: IntelRun | null; history: { computed_at: string; score: number | null; coverage: number | null; formula_version: string }[]; empty_reason: string | null };
 export function getIntel(token: string, org: string, site: string, kind: IntelKind) { return request<IntelResponse>(`/organizations/${org}/websites/${site}/intelligence/${kind}`, { headers: authHeaders(token) }); }
 export function runIntel(token: string, org: string, site: string, kind: IntelKind) { return request<IntelRun>(`/organizations/${org}/websites/${site}/intelligence/${kind}/run`, { method: "POST", headers: authHeaders(token), body: JSON.stringify({}) }); }
+
+
+// --- Automatic content drafts (new pages, reviewed by a person; nothing is published automatically) ---
+
+export interface ContentDraftSummary {
+  id: string; keyword: string | null; content_type: string; title: string; slug: string; meta_description: string;
+  status: "needs_review" | "approved" | "rejected" | "published"; open_questions: string[]; internal_link_topics: string[];
+  created_at: string | null; reviewed_at: string | null; review_note: string | null; words: number;
+}
+export interface ContentDraft extends ContentDraftSummary { body_markdown: string }
+
+export function listContentDrafts(token: string, organizationId: string, websiteId: string) {
+  return request<{ items: ContentDraftSummary[] }>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts`, { headers: authHeaders(token) });
+}
+export function getContentDraft(token: string, organizationId: string, websiteId: string, draftId: string) {
+  return request<ContentDraft>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts/${draftId}`, { headers: authHeaders(token) });
+}
+export function reviewContentDraft(token: string, organizationId: string, websiteId: string, draftId: string, decision: "approve" | "reject", note?: string) {
+  return request<ContentDraft>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts/${draftId}/review`, {
+    method: "POST", headers: authHeaders(token), body: JSON.stringify({ decision, note: note ?? null }),
+  });
+}

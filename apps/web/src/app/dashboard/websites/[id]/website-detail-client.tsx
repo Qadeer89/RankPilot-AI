@@ -1199,6 +1199,9 @@ export default function WebsiteDetailClient() {
           <Link href={`/dashboard/websites/${websiteId}/growth`} className={styles.tab}>
             Growth Plan
           </Link>
+          <Link href={`/dashboard/websites/${websiteId}/drafts`} className={styles.tab}>
+            New Page Drafts
+          </Link>
           {connections.some((c) => c.connector_type === "shopify" && c.status === "connected") && (
             <Link href={`/dashboard/websites/${websiteId}/shopify`} className={styles.tab}>
               Shopify SEO

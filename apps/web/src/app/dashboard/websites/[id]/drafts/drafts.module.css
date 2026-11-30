@@ -1,0 +1,16 @@
+.page { padding: 32px 32px 64px; }
+.container { max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.back { font-size: 13px; color: var(--rp-muted); }
+.card { background: var(--rp-surface); border: 1px solid var(--rp-border); border-radius: var(--rp-radius-card); padding: 20px; display: flex; flex-direction: column; gap: 8px; }
+.card h2 { font-size: 17px; font-weight: 600; }
+.meta { font-size: 12px; color: var(--rp-muted); }
+.badge { display: inline-block; font-size: 11px; border-radius: 999px; padding: 2px 8px; background: #eef1fb; }
+.warn { font-size: 13px; color: #7a4b00; background: #fdf0cf; border-radius: 8px; padding: 8px 12px; }
+.note { font-size: 13px; background: #f4f7ff; border-radius: 8px; padding: 8px 12px; }
+.error { background: #fde1e1; color: #8a1c1c; padding: 10px 14px; border-radius: 8px; font-size: 14px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; border: 1px solid var(--rp-border); background: var(--rp-surface); color: var(--rp-ink); }
+.btnPrimary { background: var(--rp-primary, #3b5bdb); color: #fff; border-color: transparent; }
+.btn:disabled { opacity: 0.5; }
+.body { white-space: pre-wrap; font-size: 14px; line-height: 1.55; border-top: 1px solid var(--rp-border); padding-top: 12px; }
+@media (max-width: 720px) { .page { padding: 20px 16px 48px; } }
