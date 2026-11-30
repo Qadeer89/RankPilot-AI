@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.growth import autopilot
 from app.keywords.discovery_service import DiscoveryOutcome
-from app.models.keyword_idea import KeywordIdea, KeywordIdeaSource
+from app.models.keyword_idea import KeywordDataClassification, KeywordIdea, KeywordIdeaSource, SearchIntent
 from app.models.website import Website
 from tests.billing_helpers import make_website, register
 
@@ -23,7 +23,7 @@ def test_cycle_runs_discovery_and_records_activity(client, db_session, monkeypat
 
 def test_discovery_is_at_most_weekly(client, db_session, monkeypatch):
     site = _site(client, db_session, "ap2@example.com")
-    db_session.add(KeywordIdea(website_id=site.id, keyword="x", source=KeywordIdeaSource.ai_generated))
+    db_session.add(KeywordIdea(website_id=site.id, keyword="x", search_intent=SearchIntent.informational, source=KeywordIdeaSource.ai_generated, data_classification=KeywordDataClassification.ai_generated_idea))
     db_session.commit()
     calls = []
     monkeypatch.setattr(autopilot, "run_keyword_discovery_detailed", lambda db, w, max_ideas: calls.append(1) or DiscoveryOutcome(ideas=[]))
