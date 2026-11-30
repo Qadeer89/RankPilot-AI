@@ -452,3 +452,27 @@ def run_billing_maintenance() -> dict[str, int]:
         return summary
     finally:
         db.close()
+
+
+@celery_app.task(name="app.tasks.scheduler.run_growth_cycle_for_all_websites")
+def run_growth_cycle_for_all_websites() -> int:
+    """Daily automatic research for every active, verified website: keyword discovery (weekly) and growth recommendations.
+    Never writes to a customer's site; see app/growth/autopilot.py."""
+    from app.growth.autopilot import run_growth_cycle
+
+    db = SessionLocal()
+    ran = 0
+    try:
+        websites = db.query(Website).filter(Website.status == WebsiteStatus.active, Website.verification_status == VerificationStatus.verified).all()
+        for website in websites:
+            if not billing_allowed(db, website, "scheduled_sync"):
+                continue
+            try:
+                run_growth_cycle(db, website)
+                ran += 1
+            except Exception:  # noqa: BLE001 - one site must not stop the others
+                logger.exception("Growth cycle failed for website %s", website.id)
+                db.rollback()
+        return ran
+    finally:
+        db.close()
