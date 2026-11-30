@@ -7,6 +7,7 @@ import {
   ApiError, ContentDraft, ContentDraftSummary, MeResponse, getContentDraft, getMe, listContentDrafts, reviewContentDraft,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
+import Markdown from "./Markdown";
 import styles from "./drafts.module.css";
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong. Try again.");
@@ -82,7 +83,7 @@ export default function DraftsPage() {
               </div>
             )}
             {open.internal_link_topics.length > 0 && <p className={styles.meta}>Suggested internal links to: {open.internal_link_topics.join(", ")}</p>}
-            <div className={styles.body}>{open.body_markdown}</div>
+            <div className={styles.body} data-testid="draft-body"><Markdown text={open.body_markdown} /></div>
             <div className={styles.actions}>
               {open.status === "needs_review" && (
                 <>

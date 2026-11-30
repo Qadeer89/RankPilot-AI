@@ -12,5 +12,10 @@
 .btn { border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; border: 1px solid var(--rp-border); background: var(--rp-surface); color: var(--rp-ink); }
 .btnPrimary { background: var(--rp-primary, #3b5bdb); color: #fff; border-color: transparent; }
 .btn:disabled { opacity: 0.5; }
-.body { white-space: pre-wrap; font-size: 14px; line-height: 1.55; border-top: 1px solid var(--rp-border); padding-top: 12px; }
+.body { font-size: 14px; line-height: 1.6; border-top: 1px solid var(--rp-border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.body h3 { font-size: 17px; margin-top: 8px; }
+.body h4 { font-size: 15px; margin-top: 4px; }
+.body ul, .body ol { padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.body a { color: var(--rp-primary, #3b5bdb); text-decoration: underline; }
+.confirm { background: #fdf0cf; color: #7a4b00; border-radius: 4px; padding: 0 4px; }
 @media (max-width: 720px) { .page { padding: 20px 16px 48px; } }

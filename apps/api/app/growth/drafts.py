@@ -25,6 +25,20 @@ MAX_DRAFTS_PER_RUN = 2
 MAX_OPEN_DRAFTS = 6
 
 
+def _site_facts(db: Session, website: Website) -> list[dict]:
+    """What the site itself says (title, description, headings per page), so a draft is grounded in real facts and real URLs."""
+    from app.keywords.seed_generation import _latest_snapshots
+
+    out = []
+    for snap in _latest_snapshots(db, website.id)[:25]:
+        page = db.get(Page, snap.page_id)
+        if page is None:
+            continue
+        headings = [h for level in ("h1", "h2") for h in ((snap.headings_json or {}).get(level) or []) if isinstance(h, str)]
+        out.append({"url": page.canonical_url, "title": snap.title, "description": snap.meta_description, "headings": headings})
+    return out
+
+
 def generate_drafts(db: Session, website: Website, *, limit: int = MAX_DRAFTS_PER_RUN) -> dict:
     waiting = db.query(ContentDraft).filter(ContentDraft.website_id == website.id, ContentDraft.status == ContentDraftStatus.needs_review).count()
     out = {"created": 0, "waiting": waiting, "stopped": None}
@@ -48,13 +62,13 @@ def generate_drafts(db: Session, website: Website, *, limit: int = MAX_DRAFTS_PE
         if idea is not None:
             candidates.append((idea.confidence or 0.0, rec, idea))
     candidates.sort(key=lambda c: c[0], reverse=True)
-    titles = [u for (u,) in db.query(Page.canonical_url).filter(Page.website_id == website.id).limit(40)]
+    pages = _site_facts(db, website)
 
     for _conf, rec, idea in candidates[:room]:
         try:
             proposal = draft_new_page(
                 db, website, keyword=idea.keyword, content_type=idea.recommended_content_type or "blog_post", intent=idea.search_intent.value,
-                rationale=idea.rationale or "", existing_titles=titles, reference=rec.id,
+                rationale=idea.rationale or "", pages=pages, reference=rec.id,
             )
         except (BudgetExceeded, EntitlementRequired) as exc:
             db.rollback()

@@ -36,7 +36,7 @@ def _setup(client, db_session, email, ideas=3):
 def fake_ai(monkeypatch):
     calls = []
 
-    def fake(db, website, *, keyword, content_type, intent, rationale, existing_titles, reference=None):
+    def fake(db, website, *, keyword, content_type, intent, rationale, pages, reference=None):
         calls.append(keyword)
         return agent._parse(json.dumps({"title": f"All about {keyword}", "slug": f"All About {keyword}!", "meta_description": 'A "quoted" description',
                                         "body_markdown": BODY, "open_questions": [], "internal_link_topics": ["services"]}))
@@ -122,3 +122,31 @@ def test_review_flow_permissions_audit_and_isolation(client, db_session, fake_ai
     assert client.get(f"/api/v1/organizations/{other_org}/websites/{site.id}/content-drafts", headers=other_h).status_code in (403, 404)
     assert client.get(f"/api/v1/organizations/{org}/websites/{site.id}/content-drafts", headers=other_h).status_code in (401, 403, 404)
     assert client.get(base).status_code in (401, 403)
+
+
+def _raw(body, **over):
+    return json.dumps({"title": "A title", "slug": "a", "meta_description": "", "body_markdown": body, "open_questions": [], "internal_link_topics": [], **over})
+
+
+def test_invented_links_are_replaced_and_listed_but_real_pages_stay_linked():
+    body = "## H\n\n" + "Text. " * 60 + "\nSee [our services](https://shop.example/services) and [made up](https://shop.example/n8n-automation)."
+    p = agent._parse_with({"https://shop.example/services/"})(_raw(body))
+    assert "[our services](https://shop.example/services)" in p.body_markdown
+    assert "https://shop.example/n8n-automation" not in p.body_markdown and "made up [CONFIRM: link]" in p.body_markdown
+    assert any("n8n-automation" in q for q in p.open_questions)
+
+
+def test_results_and_timeframe_claims_are_flagged_for_a_person():
+    body = "## H\n\n" + "Text. " * 60 + "\nMany users start seeing improvements within the first few weeks. We guarantee 30% more leads."
+    p = agent._parse_with(set())(_raw(body))
+    flagged = " ".join(p.open_questions).lower()
+    assert "results or timeframes" in flagged and "guarantee" in flagged
+
+
+def test_prompt_only_offers_facts_and_urls_the_site_actually_has(client, db_session):
+    _, _, site = _setup(client, db_session, "d8@example.com", ideas=0)
+    text = agent.build_user_prompt(site, keyword="k", content_type="blog_post", intent="informational", rationale="r",
+                                   pages=[{"url": "https://shop.example/a", "title": "A", "description": "D", "headings": ["H1", "H2"]}])
+    assert "https://shop.example/a | title: A | description: D | headings: H1; H2" in text
+    empty = agent.build_user_prompt(site, keyword="k", content_type="blog_post", intent="informational", rationale="r", pages=[])
+    assert "state nothing about the business" in empty
