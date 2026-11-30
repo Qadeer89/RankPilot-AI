@@ -70,6 +70,9 @@ def run_growth_cycle(db: Session, website: Website, *, now: datetime | None = No
     open_recs = [r for r in recs if r.status == RecommendationStatus.open]
     result["recommendations"] = len(open_recs)
     result["new_recommendations"] = len([r for r in open_recs if r.dedupe_key not in before])
+    from app.growth.drafts import generate_drafts
+
+    result["drafts"] = generate_drafts(db, website)
     activity.record_event(
         db, website, "project", "growth_cycle", "Automatic growth cycle ran", detail=result,
         dedupe_key=f"growth_cycle:{website.id}:{now.date().isoformat()}",

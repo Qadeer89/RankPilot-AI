@@ -16,6 +16,7 @@ from app.api.v1.endpoints import (
     billing,
     chat,
     competitors,
+    content_drafts,
     crawls,
     deploy_webhook,
     execution,
@@ -50,6 +51,7 @@ api_router.include_router(chat.router)
 api_router.include_router(admin_knowledge.router)
 api_router.include_router(keyword_ideas.router)
 api_router.include_router(competitors.router)
+api_router.include_router(content_drafts.router)
 api_router.include_router(growth_recommendations.router)
 api_router.include_router(growth_insights.router)
 api_router.include_router(reference.router)

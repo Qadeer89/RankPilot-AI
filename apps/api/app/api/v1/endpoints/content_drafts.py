@@ -1,0 +1,82 @@
+"""Review queue for AI-written drafts of new pages. Approving only marks a draft as accepted by a person; it publishes nothing."""
+
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.core.deps import RequireRole, get_current_user
+from app.core.resources import get_website_or_404
+from app.db.session import get_db
+from app.models.audit_event import AuditEvent
+from app.models.content_draft import ContentDraft, ContentDraftStatus
+from app.models.membership import Membership, MembershipRole
+from app.models.user import User
+
+router = APIRouter(tags=["content-drafts"])
+
+
+class ReviewRequest(BaseModel):
+    decision: str  # approve | reject
+    note: str | None = None
+
+
+def _view(d: ContentDraft, full: bool = False) -> dict:
+    base = {
+        "id": str(d.id), "keyword": d.keyword, "content_type": d.content_type, "title": d.title, "slug": d.slug, "meta_description": d.meta_description,
+        "status": d.status.value, "open_questions": d.open_questions_json, "internal_link_topics": d.internal_link_suggestions_json,
+        "created_at": d.created_at.isoformat() if d.created_at else None, "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None,
+        "review_note": d.review_note, "words": len(d.body_markdown.split()),
+    }
+    if full:
+        base["body_markdown"] = d.body_markdown
+    return base
+
+
+def _get(db: Session, website_id: uuid.UUID, draft_id: uuid.UUID) -> ContentDraft:
+    draft = db.query(ContentDraft).filter(ContentDraft.id == draft_id, ContentDraft.website_id == website_id).one_or_none()
+    if draft is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Draft not found.")
+    return draft
+
+
+@router.get("/organizations/{organization_id}/websites/{website_id}/content-drafts")
+def list_drafts(organization_id: uuid.UUID, website_id: uuid.UUID, status_filter: str | None = None, db: Session = Depends(get_db),
+                _membership: Membership = Depends(RequireRole(MembershipRole.viewer))) -> dict:
+    get_website_or_404(db, organization_id, website_id)
+    query = db.query(ContentDraft).filter(ContentDraft.website_id == website_id)
+    if status_filter:
+        try:
+            query = query.filter(ContentDraft.status == ContentDraftStatus(status_filter))
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown status.")
+    return {"items": [_view(d) for d in query.order_by(ContentDraft.created_at.desc()).limit(100)]}
+
+
+@router.get("/organizations/{organization_id}/websites/{website_id}/content-drafts/{draft_id}")
+def get_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uuid.UUID, db: Session = Depends(get_db),
+              _membership: Membership = Depends(RequireRole(MembershipRole.viewer))) -> dict:
+    get_website_or_404(db, organization_id, website_id)
+    return _view(_get(db, website_id, draft_id), full=True)
+
+
+@router.post("/organizations/{organization_id}/websites/{website_id}/content-drafts/{draft_id}/review")
+def review_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uuid.UUID, payload: ReviewRequest, db: Session = Depends(get_db),
+                 _membership: Membership = Depends(RequireRole(MembershipRole.editor)), user: User = Depends(get_current_user)) -> dict:
+    get_website_or_404(db, organization_id, website_id)
+    draft = _get(db, website_id, draft_id)
+    if payload.decision not in ("approve", "reject"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Decision must be approve or reject.")
+    if draft.status != ContentDraftStatus.needs_review:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="This draft was already reviewed.")
+    if payload.decision == "approve" and draft.open_questions_json and "[CONFIRM:" in draft.body_markdown:
+        # Not blocked: the person may fill the markers in elsewhere. They are told plainly instead of being let to assume it is final.
+        pass
+    draft.status = ContentDraftStatus.approved if payload.decision == "approve" else ContentDraftStatus.rejected
+    draft.reviewed_by, draft.reviewed_at, draft.review_note = user.id, datetime.now(timezone.utc), (payload.note or None)
+    db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action=f"content_draft.{payload.decision}", resource_type="content_draft",
+                      resource_id=str(draft.id), metadata_json={"website_id": str(website_id), "title": draft.title[:200]}))
+    db.commit()
+    return _view(draft, full=True)

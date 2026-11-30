@@ -74,6 +74,7 @@ def run_ai_agent(
     response_json_schema: dict,
     parse_fn: Callable[[str], T],
     image_urls: list[str] | None = None,
+    max_output_tokens: int | None = None,
 ) -> T:
     settings = get_settings()
 
@@ -126,7 +127,7 @@ def run_ai_agent(
                 {"role": "user", "content": user_content},
             ],
             response_format={"type": "json_schema", "json_schema": response_json_schema},
-            max_tokens=settings.openai_max_output_tokens,
+            max_tokens=max_output_tokens or settings.openai_max_output_tokens,
         )
 
         raw_content = response.choices[0].message.content
