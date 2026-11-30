@@ -23,7 +23,7 @@ def test_cycle_runs_discovery_and_records_activity(client, db_session, monkeypat
 
 def test_discovery_is_at_most_weekly(client, db_session, monkeypatch):
     site = _site(client, db_session, "ap2@example.com")
-    db_session.add(KeywordIdea(website_id=site.id, keyword="x", search_intent=SearchIntent.informational, source=KeywordIdeaSource.ai_generated, data_classification=KeywordDataClassification.ai_generated_idea))
+    db_session.add(KeywordIdea(website_id=site.id, keyword="x", search_intent=SearchIntent.informational, source=KeywordIdeaSource.ai_generated, data_classification=KeywordDataClassification.ai_generated_idea, relevance=0.7, confidence=0.5, rationale="t"))
     db_session.commit()
     calls = []
     monkeypatch.setattr(autopilot, "run_keyword_discovery_detailed", lambda db, w, max_ideas: calls.append(1) or DiscoveryOutcome(ideas=[]))
