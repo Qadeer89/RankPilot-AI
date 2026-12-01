@@ -2209,3 +2209,9 @@ export function publishContentDraft(token: string, organizationId: string, websi
     method: "POST", headers: authHeaders(token), body: JSON.stringify({ acknowledge_open_questions: acknowledgeOpenQuestions }),
   });
 }
+
+export function editContentDraft(token: string, organizationId: string, websiteId: string, draftId: string, fields: { title?: string; slug?: string; meta_description?: string; body_markdown?: string }) {
+  return request<ContentDraft>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts/${draftId}`, {
+    method: "PATCH", headers: authHeaders(token), body: JSON.stringify(fields),
+  });
+}

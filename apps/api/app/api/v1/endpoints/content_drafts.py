@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.ai.content_draft_agent import clean_slug, review_flags
 from app.core.deps import RequireRole, get_current_user
 from app.core.rate_limit import enforce_rate_limit
 from app.growth.publish import PublishBlocked, publish_draft as send_draft_to_site
@@ -22,6 +23,13 @@ router = APIRouter(tags=["content-drafts"])
 
 class PublishRequest(BaseModel):
     acknowledge_open_questions: bool = False
+
+
+class EditRequest(BaseModel):
+    title: str | None = None
+    slug: str | None = None
+    meta_description: str | None = None
+    body_markdown: str | None = None
 
 
 class ReviewRequest(BaseModel):
@@ -107,5 +115,40 @@ def publish_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: u
         raise HTTPException(exc.http_status, detail={"code": exc.code, "message": exc.message}) from exc
     db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action="content_draft.sent_to_site", resource_type="content_draft",
                       resource_id=str(draft.id), metadata_json={"website_id": str(website_id), "pr_url": result["pr_url"]}))
+    db.commit()
+    return _view(draft, full=True)
+
+
+@router.patch("/organizations/{organization_id}/websites/{website_id}/content-drafts/{draft_id}")
+def edit_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uuid.UUID, payload: EditRequest, db: Session = Depends(get_db),
+               _membership: Membership = Depends(RequireRole(MembershipRole.editor)), user: User = Depends(get_current_user)) -> dict:
+    """Edit the text of a draft that has not been sent to the website. Any edit sends an approved draft back to review (it must be approved again),
+    and the list of things to check is recomputed from the text as it now is."""
+    get_website_or_404(db, organization_id, website_id)
+    draft = _get(db, website_id, draft_id)
+    if draft.status not in (ContentDraftStatus.needs_review, ContentDraftStatus.approved) or draft.pr_url or draft.external_ref:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="This draft can no longer be edited.")
+    if payload.title is not None:
+        if not 3 <= len(payload.title.strip()) <= 300:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The title must be 3 to 300 characters.")
+        draft.title = payload.title.strip()
+    if payload.slug is not None:
+        slug = clean_slug(payload.slug)
+        if not slug or slug != payload.slug.strip().lower():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The slug may only contain lowercase letters, numbers and single hyphens.")
+        draft.slug = slug
+    if payload.meta_description is not None:
+        draft.meta_description = payload.meta_description.replace('"', "").strip()[:155]
+    if payload.body_markdown is not None:
+        if len(payload.body_markdown.strip()) < 200 or len(payload.body_markdown) > 60000:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The text must be between 200 and 60,000 characters.")
+        draft.body_markdown = payload.body_markdown.strip()
+    # Questions the writer asked the person stay; every automatic flag is recomputed from the current text.
+    kept = [q for q in (draft.open_questions_json or []) if not q.startswith("[CONFIRM")]
+    draft.open_questions_json = list(dict.fromkeys(kept + review_flags(f"{draft.title}\n{draft.meta_description}\n{draft.body_markdown}")))
+    if draft.status == ContentDraftStatus.approved:
+        draft.status, draft.reviewed_by, draft.reviewed_at = ContentDraftStatus.needs_review, None, None
+    db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action="content_draft.edited", resource_type="content_draft",
+                      resource_id=str(draft.id), metadata_json={"website_id": str(website_id)}))
     db.commit()
     return _view(draft, full=True)

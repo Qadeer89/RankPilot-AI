@@ -80,6 +80,20 @@ def _norm(url: str) -> str:
     return re.sub(r"[?#].*$", "", url or "").rstrip("/").lower()
 
 
+def review_flags(body: str) -> list[str]:
+    """What a person must look at in this text: results/timeframe claims, the writer's own instructions leaking in, and every [CONFIRM: ...] marker.
+    Used after an edit, so the list reflects the text as it is now."""
+    flags: list[str] = []
+    claims = sorted({m.group(0).lower() for m in _CLAIM_PATTERNS.finditer(body)})
+    if claims:
+        flags.append("[CONFIRM: the draft mentions results or timeframes (" + ", ".join(claims[:5]) + "). Remove them or back them with evidence you hold]")
+    leaks = sorted({m.group(0).lower() for m in _LEAK.finditer(body)})
+    if leaks:
+        flags.append("[CONFIRM: the text seems to contain the writer's own instructions or limits (" + "; ".join(leaks[:3]) + "). Remove those sentences before publishing]")
+    flags += list(dict.fromkeys(re.findall(r"\[CONFIRM:[^\]]*\]", body)))
+    return flags
+
+
 def _parse_with(allowed_urls: set[str]):
     allowed = {_norm(u) for u in allowed_urls}
 

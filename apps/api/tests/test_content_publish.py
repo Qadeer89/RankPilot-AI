@@ -330,3 +330,56 @@ def test_portable_text_conversion_cannot_create_links_images_or_script():
     assert all(b["_type"] == "block" for b in blocks)
     hrefs = [d["href"] for b in blocks for d in b["markDefs"]]
     assert hrefs == ["/x"]
+
+
+# ---- editing a draft (so a person can resolve [CONFIRM] markers before it is sent)
+
+def _edit_url(org, site, draft):
+    return f"/api/v1/organizations/{org}/websites/{site.id}/content-drafts/{draft.id}"
+
+
+def test_editing_resolves_markers_recomputes_flags_and_requires_approval_again(client, db_session, setup, gh):
+    headers, org, site = setup
+    draft = make_draft(db_session, site, open_questions_json=["[CONFIRM: opening hours]", "Check the pricing wording"])
+    draft.body_markdown = BODY + "\nWe open at [CONFIRM: opening hours]."
+    db_session.commit()
+    assert client.post(url(org, site, draft), json={"acknowledge_open_questions": True}, headers=headers).status_code == 409  # marker blocks sending
+    r = client.patch(_edit_url(org, site, draft), json={"body_markdown": BODY + "\nWe open at 9am."}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "needs_review" and "[CONFIRM" not in body["body_markdown"]
+    assert body["open_questions"] == ["Check the pricing wording"]  # the writer's own question stays, the resolved marker is gone
+    assert client.post(url(org, site, draft), json={}, headers=headers).status_code == 409  # approved again first
+    assert client.post(f"{_edit_url(org, site, draft)}/review", json={"decision": "approve"}, headers=headers).status_code == 200
+    assert client.post(url(org, site, draft), json={"acknowledge_open_questions": True}, headers=headers).status_code == 200
+
+
+def test_an_edit_that_adds_a_claim_or_marker_is_flagged_and_bad_input_is_refused(client, db_session, setup):
+    headers, org, site = setup
+    draft = make_draft(db_session, site)
+    r = client.patch(_edit_url(org, site, draft), json={"body_markdown": BODY + "\nWe guarantee results within weeks. Call [CONFIRM: number]."}, headers=headers)
+    flags = " ".join(r.json()["open_questions"]).lower()
+    assert "results or timeframes" in flags and "[confirm: number]" in flags
+    for bad in ({"slug": "Bad Slug!"}, {"slug": "a--b"}, {"title": "x"}, {"body_markdown": "short"}):
+        assert client.patch(_edit_url(org, site, draft), json=bad, headers=headers).status_code == 422
+    assert client.patch(_edit_url(org, site, draft), json={"slug": "new-slug", "title": "A better title"}, headers=headers).json()["slug"] == "new-slug"
+
+
+def test_a_sent_or_published_draft_cannot_be_edited_and_other_customers_cannot_edit(client, db_session, setup):
+    headers, org, site = setup
+    sent = make_draft(db_session, site)
+    sent.pr_url = "https://github.com/o/r/pull/9"
+    db_session.commit()
+    assert client.patch(_edit_url(org, site, sent), json={"title": "Changed title"}, headers=headers).status_code == 409
+    other = make_draft(db_session, site)
+    other.slug = "other-one"
+    other.status = ContentDraftStatus.published
+    db_session.commit()
+    assert client.patch(_edit_url(org, site, other), json={"title": "Changed title"}, headers=headers).status_code == 409
+    free = make_draft(db_session, site)
+    free.slug = "free-one"
+    db_session.commit()
+    other_h, other_org = register(client, "edit2@example.com")
+    assert client.patch(_edit_url(other_org, site, free), json={"title": "Hacked title"}, headers=other_h).status_code in (403, 404)
+    assert client.patch(_edit_url(org, site, free), json={"title": "Hacked title"}, headers=other_h).status_code in (401, 403, 404)
+    assert client.patch(_edit_url(org, site, free), json={"title": "Hacked title"}).status_code in (401, 403)

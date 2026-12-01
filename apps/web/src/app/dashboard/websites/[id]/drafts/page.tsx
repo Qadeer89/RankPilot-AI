@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
-  ApiError, ContentDraft, ContentDraftSummary, DraftView, MeResponse, getContentDraft, getMe, listContentDrafts, publishContentDraft, reviewContentDraft,
+  ApiError, ContentDraft, ContentDraftSummary, DraftView, MeResponse, editContentDraft, getContentDraft, getMe, listContentDrafts, publishContentDraft, reviewContentDraft,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import Markdown from "./Markdown";
@@ -28,6 +28,7 @@ export default function DraftsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ack, setAck] = useState(false);
+  const [editing, setEditing] = useState<{ title: string; slug: string; meta: string; body: string } | null>(null);
   const [view, setView] = useState<DraftView>("active");
   const [counts, setCounts] = useState<Record<DraftView, number> | null>(null);
 
@@ -55,6 +56,14 @@ export default function DraftsPage() {
     if (!token || !orgId || !open) return;
     setBusy(true);
     try { setOpen(await publishContentDraft(token, orgId, websiteId, open.id, ack)); setError(null); load(); } catch (e) { setError(msg(e)); } finally { setBusy(false); }
+  }
+  async function saveEdit() {
+    if (!token || !orgId || !open || !editing) return;
+    setBusy(true);
+    try {
+      setOpen(await editContentDraft(token, orgId, websiteId, open.id, { title: editing.title, slug: editing.slug, meta_description: editing.meta, body_markdown: editing.body }));
+      setEditing(null); setAck(false); setError(null); load();
+    } catch (e) { setError(msg(e)); } finally { setBusy(false); }
   }
   function download() {
     if (!open) return;
@@ -112,8 +121,25 @@ export default function DraftsPage() {
                 )}
               </p>
             )}
-            <div className={styles.body} data-testid="draft-body"><Markdown text={open.body_markdown} /></div>
+            {editing ? (
+              <div className={styles.card} data-testid="draft-editor">
+                <label className={styles.meta}>Title<input style={{ width: "100%" }} value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} /></label>
+                <label className={styles.meta}>Slug (lowercase, hyphens)<input style={{ width: "100%" }} value={editing.slug} onChange={(e) => setEditing({ ...editing, slug: e.target.value })} /></label>
+                <label className={styles.meta}>Meta description (max 155)<input style={{ width: "100%" }} maxLength={155} value={editing.meta} onChange={(e) => setEditing({ ...editing, meta: e.target.value })} /></label>
+                <label className={styles.meta}>Text (Markdown: ## heading, - list, **bold**, [text](/link))<textarea style={{ width: "100%", minHeight: 360 }} value={editing.body} onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
+                <p className={styles.meta}>After saving, the draft goes back to review and must be approved again.</p>
+                <div className={styles.actions}>
+                  <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy} onClick={saveEdit}>Save changes</button>
+                  <button className={styles.btn} disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <div className={styles.body} data-testid="draft-body"><Markdown text={open.body_markdown} /></div>
+            )}
             <div className={styles.actions}>
+              {!editing && (open.status === "needs_review" || (open.status === "approved" && !open.pr_url)) && (
+                <button className={styles.btn} onClick={() => setEditing({ title: open.title, slug: open.slug, meta: open.meta_description, body: open.body_markdown })}>Edit text</button>
+              )}
               {open.status === "needs_review" && (
                 <>
                   <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy} onClick={() => review("approve")}>Approve draft</button>

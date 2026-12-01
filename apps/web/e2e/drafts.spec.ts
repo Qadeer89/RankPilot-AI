@@ -7,6 +7,7 @@ const summary = { id: "d1", keyword: "topic one", content_type: "blog_post", tit
 async function open(page: import("@playwright/test").Page) {
   const reviewed: string[] = [];
   const published: string[] = [];
+  const edited: string[] = [];
   await page.addInitScript(() => localStorage.setItem("rankpilot_access_token", "test-token"));
   await page.route("**/api/v1/**", (route) => {
     const p = new URL(route.request().url()).pathname;
@@ -15,22 +16,30 @@ async function open(page: import("@playwright/test").Page) {
     let json: unknown = { detail: "x" };
     if (p.endsWith("/me")) json = { user: { id: "u1", email: "o@example.com", is_platform_admin: false, is_super_admin: false, email_verified: true }, organizations: [{ id: ORG, name: "Org", slug: "org", role: "owner" }] };
     else if (p.endsWith("/content-drafts")) json = { items: [summary], counts: { active: 1, published: 3, rejected: 0 } };
+    else if (route.request().method() === "PATCH") { edited.push(route.request().postData() ?? ""); json = { ...summary, status: "needs_review", open_questions: ["[CONFIRM: phone number]"], body_markdown: "## Hi\n\nEdited body **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" }; }
     else if (p.endsWith("/publish")) { published.push(route.request().postData() ?? ""); json = { ...summary, status: "approved", pr_url: "https://github.com/o/r/pull/9", pr_number: 9, body_markdown: "## Hi\n\nBody" }; }
     else if (p.endsWith("/review")) { reviewed.push(route.request().postData() ?? ""); json = { ...summary, status: "approved", body_markdown: "## Hi\n\nBody **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" }; }
     else if (p.endsWith("/content-drafts/d1")) json = { ...summary, body_markdown: "## Hi\n\nBody **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" };
     return route.fulfill({ status: 200, contentType: "application/json", headers: h, body: JSON.stringify(json) });
   });
   await page.goto(`/dashboard/websites/${SITE}/drafts`);
-  return { reviewed, published };
+  return { reviewed, published, edited };
 }
 
 test("drafts are listed with what needs confirming, and approving never claims anything was published", async ({ page }) => {
-  const { reviewed, published } = await open(page);
+  const { reviewed, published, edited } = await open(page);
   await expect(page.getByText("All about topic one")).toBeVisible();
   await expect(page.getByRole("tab", { name: "Published (3)" })).toBeVisible();
   await expect(page.getByText("1 detail(s) need your confirmation")).toBeVisible();
   await page.getByRole("button", { name: "Open draft" }).click();
   await expect(page.getByTestId("draft")).toContainText("[CONFIRM: phone number]");
+  // a person can fix the text (e.g. resolve a [CONFIRM] marker); saving sends it back to review
+  await page.getByRole("button", { name: "Edit text" }).click();
+  await page.getByTestId("draft-editor").locator("textarea").fill("## Hi\n\nEdited body ".repeat(20));
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => edited.length).toBe(1);
+  expect(edited[0]).toContain("body_markdown");
+  await expect(page.getByTestId("draft")).toContainText("Edited body");
   const body = page.getByTestId("draft-body");
   await expect(body.getByRole("heading", { name: "Hi" })).toBeVisible();
   await expect(body.locator("strong")).toHaveText("bold");

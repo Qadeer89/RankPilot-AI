@@ -13,6 +13,9 @@ Already automatic before: scheduled crawls, Search Console / GA4 sync, weekly re
 * **Drafts are never published by RankPilot.** The *New Page Drafts* tab lists them; a person reads, resolves every `[CONFIRM: …]` marker (facts the AI cannot know), approves or rejects, and can download Markdown. Approving only marks the draft as accepted.
 * Drafting rules: original text only; no invented prices, credentials, results, reviews or addresses; no medical/legal/financial claims; no ranking promises.
 
+## Editing a draft
+**Edit text** (title, slug, meta description, Markdown body) is available on any draft that has not been sent to the website. This is how a person resolves `[CONFIRM: ...]` markers, which block sending. After a save the list of things to check is recomputed from the text as it now is, and an approved draft goes back to *Needs your review* and must be approved again. Edits are audited.
+
 ## Publishing an approved draft (GitHub-connected projects)
 On an approved draft, **Open a pull request on my site** adds ONE new file, `content/blog/<slug>.md`, on a new branch `rankpilot/blog-<slug>` and opens a pull request. Nothing is merged or live until a person merges it (the site's CI runs first). Refused when: the draft is not approved; a `[CONFIRM: ...]` marker remains; open questions were not acknowledged; the slug is not a plain lowercase slug; the repo has no blog scaffold (`lib/blog.ts`); the post or branch already exists. The site's own build also skips any post that contains `[CONFIRM`. Needs the blog scaffold on the site (Leadflow: merged and live).
 
