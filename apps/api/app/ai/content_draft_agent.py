@@ -26,7 +26,7 @@ SYSTEM_PROMPT = """You are the RankPilot AI content drafting agent. Write ONE fi
 Strict rules:
 1. Write original, specific, genuinely useful content that answers the search intent of the target keyword: concrete explanations, steps, examples, comparisons or common mistakes. Aim for roughly 800-1200 words. Make it specific to THIS business: use its real services, wording and examples from the FACTS section below, and say what is particular about its approach only if the facts say so. A generic FAQ that any company could publish is not acceptable. Avoid empty marketing language ("premier", "cutting-edge", "unlock", "take your business to the next level").
 2. You may state facts about the business ONLY if they appear in the FACTS FROM THE BUSINESS'S OWN WEBSITE section. Do not describe its team, process, support, experience, pricing, guarantees, clients or industries unless that section says so. Where the page needs such a fact, write a [CONFIRM: ...] marker that names the exact fact needed (for example [CONFIRM: opening hours]) instead of inventing it, and also list it in open_questions.
-3. Never claim results, timeframes, success rates or what "many customers" or "users" experience. No testimonials or statistics unless given. No ranking, traffic or lead promises.
+3. Never mention these rules, your limits or what you were not given inside the article (no sentences like \"no testimonials can be referenced\"): simply leave such things out. Never claim results, timeframes, success rates or what "many customers" or "users" experience. No testimonials or statistics unless given. No ranking, traffic or lead promises.
 4. No medical, legal or financial advice, diagnoses, cures or guarantees. Where the topic touches health, safety, law or money, keep to general, cautious information and add a [CONFIRM: reviewed by a qualified professional] marker.
 5. Links: link only to URLs from the EXISTING PAGES list below, copied exactly. Never invent a URL. If no existing page fits, link nothing and name the topic in internal_link_topics.
 6. Use clear headings (## and ###) and short paragraphs. A short FAQ only if it fits. Match the language implied by the business context.
@@ -71,6 +71,8 @@ _CLAIM_PATTERNS = re.compile(
     r"(within (the )?(first )?(few )?(days|weeks|months)|guarantee[sd]?|proven|many (users|customers|clients|businesses) (see|start|report)|"
     r"results? (in|within)|\d+\s?%|#1|best in|number one)", re.IGNORECASE,
 )
+# The model sometimes writes its own instructions into the article ("although no testimonials can be referenced"). Never publishable as is.
+_LEAK = re.compile(r"(no (testimonials|statistics)[^.]{0,60}(can|may) be (referenced|cited|used)|as an ai\b|i (cannot|can't|am unable)|these instructions|the (prompt|facts section)|not (provided|given) in the (facts|context))", re.IGNORECASE)
 _LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+|/[^)\s]*)\)")
 
 
@@ -99,6 +101,9 @@ def _parse_with(allowed_urls: set[str]):
         claims = sorted({m.group(0).lower() for m in _CLAIM_PATTERNS.finditer(proposal.body_markdown)})
         if claims:
             questions.append("[CONFIRM: the draft mentions results or timeframes (" + ", ".join(claims[:5]) + "). Remove them or back them with evidence you hold]")
+        leaks = sorted({m.group(0).lower() for m in _LEAK.finditer(proposal.body_markdown)})
+        if leaks:
+            questions.append("[CONFIRM: the text seems to contain the writer's own instructions or limits (" + "; ".join(leaks[:3]) + "). Remove those sentences before publishing]")
         found = re.findall(r"\[CONFIRM:[^\]]*\]", proposal.body_markdown)
         questions += [c for c in dict.fromkeys(found)]
         # A bare placeholder (the model copying the prompt's example text) is not a real question for a person.

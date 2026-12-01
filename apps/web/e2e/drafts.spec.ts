@@ -44,7 +44,7 @@ test("drafts are listed with what needs confirming, and approving never claims a
   await expect(page.getByTestId("draft")).toContainText("Approved");
   await expect(page.getByTestId("draft")).not.toContainText("Published");
   // sending it to the site needs the open questions acknowledged first, and only ever opens a pull request
-  const send = page.getByRole("button", { name: "Open a pull request on my site" });
+  const send = page.getByRole("button", { name: "Send to my site" });
   await expect(send).toBeDisabled();
   await page.getByLabel("I have checked the open questions above").check();
   await send.click();

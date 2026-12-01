@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import RequireRole, get_current_user
 from app.core.rate_limit import enforce_rate_limit
-from app.growth.publish import PublishBlocked, publish_as_pull_request
+from app.growth.publish import PublishBlocked, publish_draft as send_draft_to_site
 from app.core.resources import get_website_or_404
 from app.db.session import get_db
 from app.models.audit_event import AuditEvent
@@ -34,7 +34,7 @@ def _view(d: ContentDraft, full: bool = False) -> dict:
         "id": str(d.id), "keyword": d.keyword, "content_type": d.content_type, "title": d.title, "slug": d.slug, "meta_description": d.meta_description,
         "status": d.status.value, "open_questions": d.open_questions_json, "internal_link_topics": d.internal_link_suggestions_json,
         "created_at": d.created_at.isoformat() if d.created_at else None, "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None,
-        "review_note": d.review_note, "pr_url": d.pr_url, "pr_number": d.pr_number, "words": len(d.body_markdown.split()),
+        "review_note": d.review_note, "pr_url": d.pr_url, "pr_number": d.pr_number, "sent_via": "sanity" if d.external_ref else ("github" if d.pr_number else None), "words": len(d.body_markdown.split()),
     }
     if full:
         base["body_markdown"] = d.body_markdown
@@ -102,10 +102,10 @@ def publish_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: u
     draft = _get(db, website_id, draft_id)
     enforce_rate_limit(f"draft_publish:{website_id}", max_attempts=10, window_seconds=3600)
     try:
-        result = publish_as_pull_request(db, website, draft, acknowledged_open_questions=payload.acknowledge_open_questions)
+        result = send_draft_to_site(db, website, draft, acknowledged_open_questions=payload.acknowledge_open_questions)
     except PublishBlocked as exc:
         raise HTTPException(exc.http_status, detail={"code": exc.code, "message": exc.message}) from exc
-    db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action="content_draft.pr_opened", resource_type="content_draft",
+    db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action="content_draft.sent_to_site", resource_type="content_draft",
                       resource_id=str(draft.id), metadata_json={"website_id": str(website_id), "pr_url": result["pr_url"]}))
     db.commit()
     return _view(draft, full=True)

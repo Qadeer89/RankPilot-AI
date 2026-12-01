@@ -18,8 +18,11 @@ On an approved draft, **Open a pull request on my site** adds ONE new file, `con
 
 **Lifecycle in the screen:** Needs your review → Approved → *Waiting for merge* (pull request open) → **Published** (PR merged). A scheduler task checks the open pull requests every 10 minutes: a merged PR makes the draft `published` and it leaves the Active list (it stays under the *Published* tab); a PR closed without merging releases the draft back to *Approved* so it can be sent again. Rejected drafts live under *Rejected*.
 
+## Sanity-connected projects (Guls Rehab)
+**Send to my site** creates ONE *draft* blog article in Sanity (`drafts.rankpilot-<slug>`). A `drafts.` document is never served to the live site. The fields the Studio schema requires and an AI draft must not invent (featured image with alt text, author, publish date) are left **empty on purpose**, so Studio will not let it be published until a person fills them in; no real person (for example the clinic's doctor) is credited as the author of AI-written text. A person opens Studio, completes and reviews the article and presses **Publish**; within 10 minutes the draft shows as **Published**. If the draft is deleted without publishing, it returns to *Approved*. A slug already used by any blog article is refused. Health content: review every sentence with a qualified professional before publishing.
+
 ## Follows the connected CMS
-The job records which connector each project has (Sanity, GitHub, WordPress, Shopify, Webflow). GitHub-connected projects with the blog scaffold can publish through a pull request (above). Sanity, WordPress, Shopify and Webflow cannot create a new page yet: publish those drafts manually (Download as Markdown). Each needs that site's content structure first, and will stay behind approval.
+The job records which connector each project has (Sanity, GitHub, WordPress, Shopify, Webflow). GitHub-connected projects with the blog scaffold publish through a pull request, Sanity projects through a draft document (above). WordPress, Shopify and Webflow cannot create a new page yet: publish those drafts manually (Download as Markdown). Each needs that site's content structure first, and will stay behind approval.
 
 ## Deploy
 `alembic upgrade head` (adds `content_drafts` and the PR columns), restart api, worker and **scheduler**; rebuild web.

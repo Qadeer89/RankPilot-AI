@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 
 from app.connectors import github_pr
 from app.connectors.errors import ConnectorError
-from app.execution.connections import get_connected_content_connector, get_github_credentials
+from app.connectors import sanity
+from app.execution.connections import get_connected_content_connector, get_github_credentials, get_sanity_credentials
 from app.models.content_draft import ContentDraft, ContentDraftStatus
 from app.models.website import Website
 from app.models.website_connection import ConnectorType
@@ -48,13 +49,21 @@ def render_markdown(draft: ContentDraft, today: datetime | None = None) -> str:
     )
 
 
-def publish_as_pull_request(db: Session, website: Website, draft: ContentDraft, *, acknowledged_open_questions: bool) -> dict:
+def publish_draft(db: Session, website: Website, draft: ContentDraft, *, acknowledged_open_questions: bool) -> dict:
+    """Sends an approved draft the way the project's connected CMS supports: GitHub -> pull request, Sanity -> a DRAFT document in Studio."""
+    connector = get_connected_content_connector(db, website)
+    if connector == ConnectorType.sanity:
+        return publish_as_sanity_draft(db, website, draft, acknowledged_open_questions=acknowledged_open_questions)
+    if connector != ConnectorType.github:
+        raise PublishBlocked("no_publish_route", "Sending a draft to the website is available for GitHub (pull request) and Sanity (draft document) projects. For this project, download the Markdown and publish it yourself.")
+    return publish_as_pull_request(db, website, draft, acknowledged_open_questions=acknowledged_open_questions)
+
+
+def _common_checks(draft: ContentDraft, acknowledged_open_questions: bool) -> None:
     if draft.status != ContentDraftStatus.approved:
         raise PublishBlocked("not_approved", "Only an approved draft can be sent to the website.")
-    if draft.pr_url:
-        raise PublishBlocked("already_sent", f"A pull request was already opened for this draft: {draft.pr_url}")
-    if get_connected_content_connector(db, website) != ConnectorType.github:
-        raise PublishBlocked("no_github", "Publishing as a pull request needs a connected GitHub repository for this project.")
+    if draft.pr_url or draft.external_ref:
+        raise PublishBlocked("already_sent", f"This draft was already sent: {draft.pr_url or draft.external_ref}")
     if not SLUG_RE.match(draft.slug or ""):
         raise PublishBlocked("bad_slug", "The draft's slug is not a plain lowercase slug.")
     text = f"{draft.title}\n{draft.meta_description}\n{draft.body_markdown}"
@@ -63,6 +72,33 @@ def publish_as_pull_request(db: Session, website: Website, draft: ContentDraft, 
     if draft.open_questions_json and not acknowledged_open_questions:
         raise PublishBlocked("open_questions", "This draft has open questions. Confirm you have checked them before publishing.", 422)
 
+
+def _excerpt(draft: ContentDraft) -> str:
+    """The Sanity schema wants 50 to 220 characters: the meta description when it is long enough, else the start of the first paragraph."""
+    text = (draft.meta_description or "").strip()
+    if len(text) < 50:
+        first = next((ln.strip() for ln in draft.body_markdown.splitlines() if ln.strip() and not ln.lstrip().startswith(("#", "-", "*"))), "")
+        text = re.sub(r"[*\[\]]|\([^)]*\)", "", first)
+    return text[:220]
+
+
+def publish_as_sanity_draft(db: Session, website: Website, draft: ContentDraft, *, acknowledged_open_questions: bool) -> dict:
+    _common_checks(draft, acknowledged_open_questions)
+    credentials = get_sanity_credentials(db, website)
+    try:
+        created = sanity.create_blog_draft_document(credentials, draft.slug, draft.title, _excerpt(draft), draft.body_markdown, draft.meta_description)
+    except ConnectorError as exc:
+        raise PublishBlocked("sanity_error", str(exc), 502) from exc
+    draft.external_ref = created["id"]
+    draft.pr_url = f"https://{website.hostname}/studio"
+    draft.pr_opened_at = datetime.now(timezone.utc)
+    return {"pr_url": draft.pr_url, "pr_number": None, "external_ref": draft.external_ref}
+
+
+def publish_as_pull_request(db: Session, website: Website, draft: ContentDraft, *, acknowledged_open_questions: bool) -> dict:
+    _common_checks(draft, acknowledged_open_questions)
+    if get_connected_content_connector(db, website) != ConnectorType.github:
+        raise PublishBlocked("no_github", "Publishing as a pull request needs a connected GitHub repository for this project.")
     credentials = get_github_credentials(db, website)
     body = (
         f"RankPilot AI drafted this post for the keyword **{draft.keyword or 'n/a'}** and it was approved by a person in RankPilot.\n\n"
@@ -84,6 +120,23 @@ def sync_pull_request_states(db: Session) -> dict:
     list. A PR closed without merging is forgotten, so the draft returns to "approved, not sent". Anything that cannot be checked right now
     (GitHub unreachable, connector disconnected) is left as it is and tried again on the next run."""
     result = {"published": 0, "closed": 0, "checked": 0}
+    sanity_drafts = db.query(ContentDraft).filter(ContentDraft.status == ContentDraftStatus.approved, ContentDraft.external_ref.isnot(None)).all()
+    for draft in sanity_drafts:
+        website = db.get(Website, draft.website_id)
+        if website is None:
+            continue
+        try:
+            state = sanity.article_state(get_sanity_credentials(db, website), draft.external_ref)
+        except Exception:  # noqa: BLE001 - try again next time
+            continue
+        result["checked"] += 1
+        if state == "published":
+            draft.status = ContentDraftStatus.published
+            result["published"] += 1
+        elif state == "missing":
+            draft.review_note = ((draft.review_note + " | ") if draft.review_note else "") + "The Sanity draft was deleted without being published."
+            draft.pr_url = draft.external_ref = draft.pr_opened_at = None
+            result["closed"] += 1
     drafts = db.query(ContentDraft).filter(ContentDraft.status == ContentDraftStatus.approved, ContentDraft.pr_number.isnot(None)).all()
     for draft in drafts:
         website = db.get(Website, draft.website_id)

@@ -2187,7 +2187,7 @@ export interface ContentDraftSummary {
   id: string; keyword: string | null; content_type: string; title: string; slug: string; meta_description: string;
   status: "needs_review" | "approved" | "rejected" | "published"; open_questions: string[]; internal_link_topics: string[];
   created_at: string | null; reviewed_at: string | null; review_note: string | null; words: number;
-  pr_url?: string | null; pr_number?: number | null;
+  pr_url?: string | null; pr_number?: number | null; sent_via?: "github" | "sanity" | null;
 }
 export interface ContentDraft extends ContentDraftSummary { body_markdown: string }
 

@@ -29,6 +29,8 @@ other connectors built without a live credential.
 from __future__ import annotations
 
 import json
+import re
+import secrets
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -183,3 +185,99 @@ def rollback(
             f"Failed to roll back Sanity document {target_ref['_id']}: HTTP {response.status_code} {response.text[:200]}"
         )
     return response.json()
+
+
+# ---------------------------------------------------------------- creating a NEW blog article as a Sanity DRAFT
+#
+# The document is created with a `drafts.` id: Sanity never serves such a document to a published-perspective query, so the live site cannot show
+# it. A person opens the Studio, adds what the schema requires and a draft cannot know (featured image with alt text, author, publish date),
+# reviews it and presses Publish. These fields are left EMPTY on purpose: the schema marks them required, so Studio will not let the article go live
+# until a person has filled them in, and no real person is credited as author of AI-written text.
+
+_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_INLINE = re.compile(r"(\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\))")
+
+
+def _key() -> str:
+    return secrets.token_hex(6)
+
+
+def _spans(text: str) -> tuple[list[dict], list[dict]]:
+    children, defs = [], []
+    for part in _INLINE.split(text):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            children.append({"_type": "span", "_key": _key(), "text": part[2:-2], "marks": ["strong"]})
+            continue
+        link = re.fullmatch(r"\[([^\]]+)\]\(([^)\s]+)\)", part)
+        if link and re.match(r"^(https?://|/)", link.group(2)):
+            mark = _key()
+            defs.append({"_type": "link", "_key": mark, "href": link.group(2), "openInNewTab": False})
+            children.append({"_type": "span", "_key": _key(), "text": link.group(1), "marks": [mark]})
+        elif link:
+            children.append({"_type": "span", "_key": _key(), "text": link.group(1), "marks": []})
+        else:
+            children.append({"_type": "span", "_key": _key(), "text": part, "marks": []})
+    return children or [{"_type": "span", "_key": _key(), "text": "", "marks": []}], defs
+
+
+def markdown_to_portable_text(markdown: str) -> list[dict]:
+    """Headings (##, ###, ####), paragraphs, bullet and numbered lists, **bold** and [links](url). Nothing else is interpreted, so text can not
+    become an image, embed or script. Every block gets a unique _key as Sanity requires."""
+    blocks: list[dict] = []
+    for raw in markdown.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        heading = re.match(r"^(#{1,4})\s+(.*)$", line)
+        bullet = re.match(r"^[-*]\s+(.*)$", line)
+        numbered = re.match(r"^\d+\.\s+(.*)$", line)
+        style, text, list_item = "normal", line, None
+        if heading:
+            style, text = f"h{min(max(len(heading.group(1)), 2), 4)}", heading.group(2)
+        elif bullet or numbered:
+            text, list_item = (bullet or numbered).group(1), "bullet" if bullet else "number"
+        children, defs = _spans(text)
+        block = {"_type": "block", "_key": _key(), "style": style, "children": children, "markDefs": defs}
+        if list_item:
+            block.update({"listItem": list_item, "level": 1})
+        blocks.append(block)
+    return blocks
+
+
+def _base_id(slug: str) -> str:
+    return f"rankpilot-{slug}"
+
+
+def create_blog_draft_document(credentials: SanityCredentials, slug: str, title: str, excerpt: str, markdown: str, seo_description: str = "") -> dict:
+    """Creates ONE draft blog article. Refuses an invalid slug, a slug already used by any blog article (published or draft) and anything but a
+    successful write. Never touches an existing document and never publishes."""
+    if not _SLUG_RE.match(slug or ""):
+        raise ConnectorError(f"'{slug}' is not a valid slug.")
+    taken = _run_query(credentials, f'*[_type == "{DOCUMENT_TYPE}" && (slug.current == $slug || _id in [$pub, $draft])][0]._id', {"slug": slug, "pub": _base_id(slug), "draft": f"drafts.{_base_id(slug)}"})
+    if taken:
+        raise ConnectorError(f"A blog article with the slug '{slug}' already exists in Sanity ({taken}).")
+    doc = {
+        "_id": f"drafts.{_base_id(slug)}",
+        "_type": DOCUMENT_TYPE,
+        "title": title,
+        "slug": {"_type": "slug", "current": slug},
+        "excerpt": excerpt,
+        "content": markdown_to_portable_text(markdown),
+        "seoDescription": seo_description[:160],
+        "noIndex": False,
+    }
+    response = safe_request(
+        httpx.post, _mutate_url(credentials), json={"mutations": [{"create": doc}]}, headers=credentials.headers, timeout=REQUEST_TIMEOUT_SECONDS,
+    )
+    if response.status_code != 200:
+        raise ConnectorError(f"Could not create the Sanity draft: HTTP {response.status_code} {response.text[:200]}")
+    return {"id": _base_id(slug), "draft_id": doc["_id"]}
+
+
+def article_state(credentials: SanityCredentials, base_id: str) -> str:
+    """'published' once a person has published it in Studio, 'draft' while only the draft exists, 'missing' if it was deleted."""
+    rows = _run_query(credentials, "*[_id in [$pub, $draft]]{_id}", {"pub": base_id, "draft": f"drafts.{base_id}"}) or []
+    ids = {r["_id"] for r in rows}
+    return "published" if base_id in ids else "draft" if f"drafts.{base_id}" in ids else "missing"

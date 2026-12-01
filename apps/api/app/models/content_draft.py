@@ -47,3 +47,5 @@ class ContentDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     pr_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pr_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # For CMS connectors that create a draft document instead of a pull request (Sanity): the document id, followed until a person publishes it.
+    external_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)

@@ -13,7 +13,7 @@ import styles from "./drafts.module.css";
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong. Try again.");
 const LABEL: Record<string, string> = { needs_review: "Needs your review", approved: "Approved", rejected: "Rejected", published: "Published" };
 // A draft whose pull request is open is neither "approved" nor live yet: it is waiting for the merge.
-const labelFor = (d: { status: string; pr_url?: string | null }) => (d.status === "approved" && d.pr_url ? "Waiting for merge" : LABEL[d.status]);
+const labelFor = (d: { status: string; pr_url?: string | null; sent_via?: string | null }) => (d.status === "approved" && d.pr_url ? (d.sent_via === "sanity" ? "Waiting for Publish in Studio" : "Waiting for merge") : LABEL[d.status]);
 const VIEWS: [DraftView, string][] = [["active", "Active"], ["published", "Published"], ["rejected", "Rejected"]];
 
 export default function DraftsPage() {
@@ -105,7 +105,11 @@ export default function DraftsPage() {
             {open.internal_link_topics.length > 0 && <p className={styles.meta}>Suggested internal links to: {open.internal_link_topics.join(", ")}</p>}
             {open.pr_url && (
               <p className={styles.note} data-testid="pr-opened">
-                A pull request was opened on your site&apos;s repository: <a href={open.pr_url} target="_blank" rel="noreferrer">#{open.pr_number}</a>. Nothing is live until you review and merge it.
+                {open.sent_via === "sanity" ? (
+                  <>A draft article was created in your Sanity Studio (<a href={open.pr_url} target="_blank" rel="noreferrer">open Studio</a>). It is not live: open the draft there, add the featured image, author and publish date, review it and press Publish.</>
+                ) : (
+                  <>A pull request was opened on your site&apos;s repository: <a href={open.pr_url} target="_blank" rel="noreferrer">#{open.pr_number}</a>. Nothing is live until you review and merge it.</>
+                )}
               </p>
             )}
             <div className={styles.body} data-testid="draft-body"><Markdown text={open.body_markdown} /></div>
@@ -124,7 +128,7 @@ export default function DraftsPage() {
                     </label>
                   )}
                   <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy || (open.open_questions.length > 0 && !ack)} onClick={publish}>
-                    Open a pull request on my site
+                    Send to my site
                   </button>
                 </>
               )}

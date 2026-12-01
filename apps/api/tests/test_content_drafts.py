@@ -157,3 +157,9 @@ def test_a_bare_placeholder_question_is_dropped_but_real_ones_stay():
     p = agent._parse_with(set())(_raw(body, open_questions=["[CONFIRM: what is needed]", "[CONFIRM: ...]", "Check the pricing wording"]))
     assert "[CONFIRM: what is needed]" not in p.open_questions and "[CONFIRM: ...]" not in p.open_questions
     assert "Check the pricing wording" in p.open_questions and "[CONFIRM: opening hours]" in p.open_questions
+
+
+def test_the_writers_own_instructions_leaking_into_the_text_are_flagged():
+    body = "## H\n\n" + "Text. " * 60 + "\n- **Client Reviews**: although no testimonials or statistics can be referenced, check case studies."
+    p = agent._parse_with(set())(_raw(body))
+    assert any("own instructions" in q for q in p.open_questions)

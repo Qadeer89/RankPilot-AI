@@ -128,10 +128,10 @@ def test_open_questions_need_an_explicit_acknowledgement(client, db_session, set
 
 def test_requires_a_connected_github_repo(client, db_session, setup, gh, monkeypatch):
     headers, org, site = setup
-    monkeypatch.setattr(publish, "get_connected_content_connector", lambda db, w: ConnectorType.sanity)
+    monkeypatch.setattr(publish, "get_connected_content_connector", lambda db, w: ConnectorType.wordpress)
     draft = make_draft(db_session, site)
     r = client.post(url(org, site, draft), json={}, headers=headers)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "no_github" and gh.calls == []
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "no_publish_route" and gh.calls == []
 
 
 @pytest.mark.parametrize("slug", ["../../.github/workflows/x", "Has Space", "a/b", "", "a--"])
@@ -239,3 +239,94 @@ def test_rejected_drafts_leave_the_active_list_and_unknown_views_are_refused(cli
     assert [i["slug"] for i in client.get(f"{base}?view=rejected", headers=headers).json()["items"]] == ["rejected-one"]
     assert len(client.get(f"{base}?view=all", headers=headers).json()["items"]) == 2
     assert client.get(f"{base}?view=bogus", headers=headers).status_code == 422
+
+
+# ---- Sanity: a DRAFT document only (never published), required fields left for a person
+
+from app.connectors import sanity as sanity_connector
+
+
+class FakeSanity:
+    def __init__(self, taken=None, state_rows=None, fail=False):
+        self.mutations, self.taken, self.state_rows, self.fail = [], taken, state_rows or [], fail
+
+    def request(self, method, url, **kw):
+        if "/data/query/" in url:
+            q = kw["params"]["query"]
+            if "_id in [$pub, $draft]]{_id}" in q:
+                return httpx.Response(200, json={"result": self.state_rows})
+            return httpx.Response(200, json={"result": self.taken})
+        if "/data/mutate/" in url:
+            self.mutations.append(kw["json"])
+            return httpx.Response(500 if self.fail else 200, json={})
+        return httpx.Response(500, json={})
+
+
+@pytest.fixture
+def sn(monkeypatch, setup):
+    fake = FakeSanity()
+    monkeypatch.setattr(sanity_connector, "safe_request", lambda fn, url, **kw: fake.request(fn.__name__, url, **kw))
+    monkeypatch.setattr(publish, "get_connected_content_connector", lambda db, w: ConnectorType.sanity)
+    monkeypatch.setattr(publish, "get_sanity_credentials", lambda db, w: sanity_connector.SanityCredentials("p", "d", "t"))
+    return fake
+
+
+def test_sanity_gets_one_draft_document_with_the_required_human_fields_left_empty(client, db_session, setup, sn):
+    headers, org, site = setup
+    draft = make_draft(db_session, site)
+    r = client.post(url(org, site, draft), json={}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert len(sn.mutations) == 1 and list(sn.mutations[0]["mutations"][0]) == ["create"]  # one create, no patch, no publish
+    doc = sn.mutations[0]["mutations"][0]["create"]
+    assert doc["_id"] == "drafts.rankpilot-a-title" and doc["_type"] == "blog" and doc["slug"]["current"] == "a-title"
+    for must_stay_empty in ("author", "publishedAt", "featuredImage"):
+        assert must_stay_empty not in doc  # a person fills these in Studio; the schema will not let it be published without them
+    assert doc["content"][0]["style"] == "h2" and all(b["_key"] for b in doc["content"])
+    db_session.refresh(draft)
+    assert draft.external_ref == "rankpilot-a-title" and draft.status == ContentDraftStatus.approved
+    assert r.json()["sent_via"] == "sanity"
+
+
+def test_sanity_refuses_a_taken_slug_unresolved_markers_and_a_failed_write(client, db_session, setup, sn):
+    headers, org, site = setup
+    draft = make_draft(db_session, site)
+    sn.taken = "blog-existing"
+    r = client.post(url(org, site, draft), json={}, headers=headers)
+    assert r.status_code == 502 and "already exists" in r.json()["detail"]["message"] and sn.mutations == []
+    sn.taken = None
+    draft.body_markdown = BODY + " [CONFIRM: x]"
+    db_session.commit()
+    assert client.post(url(org, site, draft), json={}, headers=headers).status_code == 409 and sn.mutations == []
+    draft.body_markdown, sn.fail = BODY, True
+    db_session.commit()
+    r = client.post(url(org, site, draft), json={}, headers=headers)
+    assert r.status_code == 502
+    db_session.refresh(draft)
+    assert draft.external_ref is None
+
+
+def test_sanity_draft_becomes_published_when_a_person_publishes_it_in_studio(client, db_session, setup, sn, monkeypatch):
+    headers, org, site = setup
+    draft = make_draft(db_session, site)
+    draft.external_ref, draft.pr_url = "rankpilot-a-title", "https://shop.example/studio"
+    db_session.commit()
+    sn.state_rows = [{"_id": "drafts.rankpilot-a-title"}]  # still only a draft
+    assert publish.sync_pull_request_states(db_session)["published"] == 0
+    sn.state_rows = [{"_id": "rankpilot-a-title"}]  # published in Studio
+    assert publish.sync_pull_request_states(db_session)["published"] == 1
+    db_session.refresh(draft)
+    assert draft.status == ContentDraftStatus.published
+    d2 = make_draft(db_session, site)
+    d2.slug, d2.external_ref, d2.pr_url = "gone", "rankpilot-gone", "x"
+    db_session.commit()
+    sn.state_rows = []  # deleted in Studio without publishing
+    assert publish.sync_pull_request_states(db_session)["closed"] == 1
+    db_session.refresh(d2)
+    assert d2.external_ref is None and d2.status == ContentDraftStatus.approved
+
+
+def test_portable_text_conversion_cannot_create_links_images_or_script():
+    blocks = sanity_connector.markdown_to_portable_text("## H\n\n[ok](/x) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>\n- one")
+    assert all(b["_type"] == "block" for b in blocks)
+    hrefs = [d["href"] for b in blocks for d in b["markDefs"]]
+    assert hrefs == ["/x"]
