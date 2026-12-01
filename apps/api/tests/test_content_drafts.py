@@ -150,3 +150,10 @@ def test_prompt_only_offers_facts_and_urls_the_site_actually_has(client, db_sess
     assert "https://shop.example/a | title: A | description: D | headings: H1; H2" in text
     empty = agent.build_user_prompt(site, keyword="k", content_type="blog_post", intent="informational", rationale="r", pages=[])
     assert "state nothing about the business" in empty
+
+
+def test_a_bare_placeholder_question_is_dropped_but_real_ones_stay():
+    body = "## H\n\n" + "Text. " * 60 + "\nOpen on [CONFIRM: opening hours]."
+    p = agent._parse_with(set())(_raw(body, open_questions=["[CONFIRM: what is needed]", "[CONFIRM: ...]", "Check the pricing wording"]))
+    assert "[CONFIRM: what is needed]" not in p.open_questions and "[CONFIRM: ...]" not in p.open_questions
+    assert "Check the pricing wording" in p.open_questions and "[CONFIRM: opening hours]" in p.open_questions

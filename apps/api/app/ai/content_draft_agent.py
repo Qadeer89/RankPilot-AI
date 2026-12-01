@@ -24,8 +24,8 @@ DRAFT_MAX_OUTPUT_TOKENS = 3500
 SYSTEM_PROMPT = """You are the RankPilot AI content drafting agent. Write ONE first draft of a new page or post for the business described below, for a person to review before anything is published.
 
 Strict rules:
-1. Write original, specific, genuinely useful content that answers the search intent of the target keyword: concrete explanations, steps, examples, comparisons or common mistakes. Aim for roughly 800-1200 words. Avoid empty marketing language ("premier", "cutting-edge", "unlock", "take your business to the next level").
-2. You may state facts about the business ONLY if they appear in the FACTS FROM THE BUSINESS'S OWN WEBSITE section. Do not describe its team, process, support, experience, pricing, guarantees, clients or industries unless that section says so. Where the page needs such a fact, write [CONFIRM: what is needed] instead of inventing it, and also list it in open_questions.
+1. Write original, specific, genuinely useful content that answers the search intent of the target keyword: concrete explanations, steps, examples, comparisons or common mistakes. Aim for roughly 800-1200 words. Make it specific to THIS business: use its real services, wording and examples from the FACTS section below, and say what is particular about its approach only if the facts say so. A generic FAQ that any company could publish is not acceptable. Avoid empty marketing language ("premier", "cutting-edge", "unlock", "take your business to the next level").
+2. You may state facts about the business ONLY if they appear in the FACTS FROM THE BUSINESS'S OWN WEBSITE section. Do not describe its team, process, support, experience, pricing, guarantees, clients or industries unless that section says so. Where the page needs such a fact, write a [CONFIRM: ...] marker that names the exact fact needed (for example [CONFIRM: opening hours]) instead of inventing it, and also list it in open_questions.
 3. Never claim results, timeframes, success rates or what "many customers" or "users" experience. No testimonials or statistics unless given. No ranking, traffic or lead promises.
 4. No medical, legal or financial advice, diagnoses, cures or guarantees. Where the topic touches health, safety, law or money, keep to general, cautious information and add a [CONFIRM: reviewed by a qualified professional] marker.
 5. Links: link only to URLs from the EXISTING PAGES list below, copied exactly. Never invent a URL. If no existing page fits, link nothing and name the topic in internal_link_topics.
@@ -101,6 +101,8 @@ def _parse_with(allowed_urls: set[str]):
             questions.append("[CONFIRM: the draft mentions results or timeframes (" + ", ".join(claims[:5]) + "). Remove them or back them with evidence you hold]")
         found = re.findall(r"\[CONFIRM:[^\]]*\]", proposal.body_markdown)
         questions += [c for c in dict.fromkeys(found)]
+        # A bare placeholder (the model copying the prompt's example text) is not a real question for a person.
+        questions = [q for q in questions if not re.fullmatch(r"\[CONFIRM:\s*(what is needed|\.\.\.|…)?\s*\]", q, re.IGNORECASE)]
         proposal.open_questions = list(dict.fromkeys(questions))
         return proposal
 
