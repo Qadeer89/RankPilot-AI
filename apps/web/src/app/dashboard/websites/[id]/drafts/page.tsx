@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
-  ApiError, ContentDraft, ContentDraftSummary, MeResponse, getContentDraft, getMe, listContentDrafts, reviewContentDraft,
+  ApiError, ContentDraft, ContentDraftSummary, MeResponse, getContentDraft, getMe, listContentDrafts, publishContentDraft, reviewContentDraft,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import Markdown from "./Markdown";
@@ -24,6 +24,7 @@ export default function DraftsPage() {
   const [open, setOpen] = useState<ContentDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ack, setAck] = useState(false);
 
   useEffect(() => {
     if (!token) { router.push("/login"); return; }
@@ -44,6 +45,11 @@ export default function DraftsPage() {
     if (!token || !orgId || !open) return;
     setBusy(true);
     try { setOpen(await reviewContentDraft(token, orgId, websiteId, open.id, decision)); setError(null); load(); } catch (e) { setError(msg(e)); } finally { setBusy(false); }
+  }
+  async function publish() {
+    if (!token || !orgId || !open) return;
+    setBusy(true);
+    try { setOpen(await publishContentDraft(token, orgId, websiteId, open.id, ack)); setError(null); load(); } catch (e) { setError(msg(e)); } finally { setBusy(false); }
   }
   function download() {
     if (!open) return;
@@ -83,12 +89,29 @@ export default function DraftsPage() {
               </div>
             )}
             {open.internal_link_topics.length > 0 && <p className={styles.meta}>Suggested internal links to: {open.internal_link_topics.join(", ")}</p>}
+            {open.pr_url && (
+              <p className={styles.note} data-testid="pr-opened">
+                A pull request was opened on your site&apos;s repository: <a href={open.pr_url} target="_blank" rel="noreferrer">#{open.pr_number}</a>. Nothing is live until you review and merge it.
+              </p>
+            )}
             <div className={styles.body} data-testid="draft-body"><Markdown text={open.body_markdown} /></div>
             <div className={styles.actions}>
               {open.status === "needs_review" && (
                 <>
                   <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy} onClick={() => review("approve")}>Approve draft</button>
                   <button className={styles.btn} disabled={busy} onClick={() => review("reject")}>Reject</button>
+                </>
+              )}
+              {open.status === "approved" && !open.pr_url && (
+                <>
+                  {open.open_questions.length > 0 && (
+                    <label className={styles.meta} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} /> I have checked the open questions above
+                    </label>
+                  )}
+                  <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy || (open.open_questions.length > 0 && !ack)} onClick={publish}>
+                    Open a pull request on my site
+                  </button>
                 </>
               )}
               <button className={styles.btn} onClick={download}>Download as Markdown</button>

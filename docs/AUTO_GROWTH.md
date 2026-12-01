@@ -13,8 +13,11 @@ Already automatic before: scheduled crawls, Search Console / GA4 sync, weekly re
 * **Drafts are never published by RankPilot.** The *New Page Drafts* tab lists them; a person reads, resolves every `[CONFIRM: …]` marker (facts the AI cannot know), approves or rejects, and can download Markdown. Approving only marks the draft as accepted.
 * Drafting rules: original text only; no invented prices, credentials, results, reviews or addresses; no medical/legal/financial claims; no ranking promises.
 
+## Publishing an approved draft (GitHub-connected projects)
+On an approved draft, **Open a pull request on my site** adds ONE new file, `content/blog/<slug>.md`, on a new branch `rankpilot/blog-<slug>` and opens a pull request. Nothing is merged or live until a person merges it (the site's CI runs first). Refused when: the draft is not approved; a `[CONFIRM: ...]` marker remains; open questions were not acknowledged; the slug is not a plain lowercase slug; the repo has no blog scaffold (`lib/blog.ts`); the post or branch already exists. The site's own build also skips any post that contains `[CONFIRM`. Needs the blog scaffold on the site (Leadflow: merged and live).
+
 ## Follows the connected CMS
-The job records which connector each project has (Sanity, GitHub, WordPress, Shopify, Webflow). Today no connector can **create** a new page (they edit existing titles / meta / alt / canonical / schema), so publishing a draft is manual. Auto-publish per connector (Sanity draft document, GitHub pull request, WordPress draft post, …) needs that site's content structure and is the next step; it will stay behind approval.
+The job records which connector each project has (Sanity, GitHub, WordPress, Shopify, Webflow). GitHub-connected projects with the blog scaffold can publish through a pull request (above). Sanity, WordPress, Shopify and Webflow cannot create a new page yet: publish those drafts manually (Download as Markdown). Each needs that site's content structure first, and will stay behind approval.
 
 ## Deploy
-`alembic upgrade head` (adds `content_drafts`), restart api, worker and **scheduler**; rebuild web.
+`alembic upgrade head` (adds `content_drafts` and the PR columns), restart api, worker and **scheduler**; rebuild web.

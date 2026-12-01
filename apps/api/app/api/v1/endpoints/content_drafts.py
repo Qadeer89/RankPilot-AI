@@ -8,6 +8,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.deps import RequireRole, get_current_user
+from app.core.rate_limit import enforce_rate_limit
+from app.growth.publish import PublishBlocked, publish_as_pull_request
 from app.core.resources import get_website_or_404
 from app.db.session import get_db
 from app.models.audit_event import AuditEvent
@@ -16,6 +18,10 @@ from app.models.membership import Membership, MembershipRole
 from app.models.user import User
 
 router = APIRouter(tags=["content-drafts"])
+
+
+class PublishRequest(BaseModel):
+    acknowledge_open_questions: bool = False
 
 
 class ReviewRequest(BaseModel):
@@ -28,7 +34,7 @@ def _view(d: ContentDraft, full: bool = False) -> dict:
         "id": str(d.id), "keyword": d.keyword, "content_type": d.content_type, "title": d.title, "slug": d.slug, "meta_description": d.meta_description,
         "status": d.status.value, "open_questions": d.open_questions_json, "internal_link_topics": d.internal_link_suggestions_json,
         "created_at": d.created_at.isoformat() if d.created_at else None, "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None,
-        "review_note": d.review_note, "words": len(d.body_markdown.split()),
+        "review_note": d.review_note, "pr_url": d.pr_url, "pr_number": d.pr_number, "words": len(d.body_markdown.split()),
     }
     if full:
         base["body_markdown"] = d.body_markdown
@@ -78,5 +84,22 @@ def review_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uu
     draft.reviewed_by, draft.reviewed_at, draft.review_note = user.id, datetime.now(timezone.utc), (payload.note or None)
     db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action=f"content_draft.{payload.decision}", resource_type="content_draft",
                       resource_id=str(draft.id), metadata_json={"website_id": str(website_id), "title": draft.title[:200]}))
+    db.commit()
+    return _view(draft, full=True)
+
+
+@router.post("/organizations/{organization_id}/websites/{website_id}/content-drafts/{draft_id}/publish")
+def publish_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uuid.UUID, payload: PublishRequest, db: Session = Depends(get_db),
+                  _membership: Membership = Depends(RequireRole(MembershipRole.editor)), user: User = Depends(get_current_user)) -> dict:
+    """Opens a pull request with this approved draft on the project's GitHub repository. It does not merge and does not publish anything by itself."""
+    website = get_website_or_404(db, organization_id, website_id)
+    draft = _get(db, website_id, draft_id)
+    enforce_rate_limit(f"draft_publish:{website_id}", max_attempts=10, window_seconds=3600)
+    try:
+        result = publish_as_pull_request(db, website, draft, acknowledged_open_questions=payload.acknowledge_open_questions)
+    except PublishBlocked as exc:
+        raise HTTPException(exc.http_status, detail={"code": exc.code, "message": exc.message}) from exc
+    db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action="content_draft.pr_opened", resource_type="content_draft",
+                      resource_id=str(draft.id), metadata_json={"website_id": str(website_id), "pr_url": result["pr_url"]}))
     db.commit()
     return _view(draft, full=True)

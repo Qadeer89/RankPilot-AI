@@ -6,6 +6,7 @@ const summary = { id: "d1", keyword: "topic one", content_type: "blog_post", tit
 
 async function open(page: import("@playwright/test").Page) {
   const reviewed: string[] = [];
+  const published: string[] = [];
   await page.addInitScript(() => localStorage.setItem("rankpilot_access_token", "test-token"));
   await page.route("**/api/v1/**", (route) => {
     const p = new URL(route.request().url()).pathname;
@@ -14,16 +15,17 @@ async function open(page: import("@playwright/test").Page) {
     let json: unknown = { detail: "x" };
     if (p.endsWith("/me")) json = { user: { id: "u1", email: "o@example.com", is_platform_admin: false, is_super_admin: false, email_verified: true }, organizations: [{ id: ORG, name: "Org", slug: "org", role: "owner" }] };
     else if (p.endsWith("/content-drafts")) json = { items: [summary] };
+    else if (p.endsWith("/publish")) { published.push(route.request().postData() ?? ""); json = { ...summary, status: "approved", pr_url: "https://github.com/o/r/pull/9", pr_number: 9, body_markdown: "## Hi\n\nBody" }; }
     else if (p.endsWith("/review")) { reviewed.push(route.request().postData() ?? ""); json = { ...summary, status: "approved", body_markdown: "## Hi\n\nBody **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" }; }
     else if (p.endsWith("/content-drafts/d1")) json = { ...summary, body_markdown: "## Hi\n\nBody **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" };
     return route.fulfill({ status: 200, contentType: "application/json", headers: h, body: JSON.stringify(json) });
   });
   await page.goto(`/dashboard/websites/${SITE}/drafts`);
-  return reviewed;
+  return { reviewed, published };
 }
 
 test("drafts are listed with what needs confirming, and approving never claims anything was published", async ({ page }) => {
-  const reviewed = await open(page);
+  const { reviewed, published } = await open(page);
   await expect(page.getByText("All about topic one")).toBeVisible();
   await expect(page.getByText("1 detail(s) need your confirmation")).toBeVisible();
   await page.getByRole("button", { name: "Open draft" }).click();
@@ -40,4 +42,12 @@ test("drafts are listed with what needs confirming, and approving never claims a
   expect(reviewed[0]).toContain("approve");
   await expect(page.getByTestId("draft")).toContainText("Approved");
   await expect(page.getByTestId("draft")).not.toContainText("Published");
+  // sending it to the site needs the open questions acknowledged first, and only ever opens a pull request
+  const send = page.getByRole("button", { name: "Open a pull request on my site" });
+  await expect(send).toBeDisabled();
+  await page.getByLabel("I have checked the open questions above").check();
+  await send.click();
+  await expect.poll(() => published.length).toBe(1);
+  expect(published[0]).toContain('"acknowledge_open_questions":true');
+  await expect(page.getByTestId("pr-opened")).toContainText("Nothing is live until you review and merge it");
 });

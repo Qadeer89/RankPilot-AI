@@ -2187,6 +2187,7 @@ export interface ContentDraftSummary {
   id: string; keyword: string | null; content_type: string; title: string; slug: string; meta_description: string;
   status: "needs_review" | "approved" | "rejected" | "published"; open_questions: string[]; internal_link_topics: string[];
   created_at: string | null; reviewed_at: string | null; review_note: string | null; words: number;
+  pr_url?: string | null; pr_number?: number | null;
 }
 export interface ContentDraft extends ContentDraftSummary { body_markdown: string }
 
@@ -2199,5 +2200,11 @@ export function getContentDraft(token: string, organizationId: string, websiteId
 export function reviewContentDraft(token: string, organizationId: string, websiteId: string, draftId: string, decision: "approve" | "reject", note?: string) {
   return request<ContentDraft>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts/${draftId}/review`, {
     method: "POST", headers: authHeaders(token), body: JSON.stringify({ decision, note: note ?? null }),
+  });
+}
+
+export function publishContentDraft(token: string, organizationId: string, websiteId: string, draftId: string, acknowledgeOpenQuestions: boolean) {
+  return request<ContentDraft>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts/${draftId}/publish`, {
+    method: "POST", headers: authHeaders(token), body: JSON.stringify({ acknowledge_open_questions: acknowledgeOpenQuestions }),
   });
 }

@@ -606,6 +606,58 @@ def _open_pull_request(credentials: GitHubCredentials, branch: str, title: str, 
     return response.json()
 
 
+BLOG_FILE_RE = re.compile(r"^content/blog/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+
+
+def _content_exists(credentials: GitHubCredentials, file_path: str, ref: str) -> bool:
+    response = safe_request(
+        httpx.get,
+        f"{_repo_api_base(credentials)}/contents/{quote(file_path, safe='/')}",
+        params={"ref": ref},
+        headers=credentials.headers,
+        timeout=REQUEST_TIMEOUT_SECONDS,
+    )
+    if response.status_code == 200:
+        return True
+    if response.status_code == 404:
+        return False
+    raise ConnectorError(f"Could not look up {file_path}: HTTP {response.status_code} {response.text[:200]}")
+
+
+def supports_blog(credentials: GitHubCredentials) -> bool:
+    """True when the repo already has the blog scaffold (lib/blog.ts), so a new content/blog/*.md file will actually render."""
+    return _content_exists(credentials, "lib/blog.ts", credentials.base_branch)
+
+
+def open_new_blog_post_pull_request(credentials: GitHubCredentials, slug: str, markdown: str, title: str, body: str) -> dict:
+    """Adds ONE new file, content/blog/<slug>.md, on a new branch and opens a pull request. Never edits an existing file, never merges.
+    Refuses anything but that exact path shape, a repo without the blog scaffold, an existing post or an existing branch."""
+    file_path = f"content/blog/{slug}.md"
+    if not BLOG_FILE_RE.match(file_path) or _is_protected_path(file_path):
+        raise ConnectorError(f"{file_path} is not an allowed blog path.")
+    if not supports_blog(credentials):
+        raise ConnectorError("This repository has no blog support yet (lib/blog.ts is missing), so a post would not appear on the site.")
+    if _content_exists(credentials, file_path, credentials.base_branch):
+        raise ConnectorError(f"{file_path} already exists on {credentials.base_branch}.")
+    branch = f"rankpilot/blog-{slug}"
+    existing = safe_request(
+        httpx.get, f"{_repo_api_base(credentials)}/git/ref/heads/{quote(branch, safe='')}", headers=credentials.headers, timeout=REQUEST_TIMEOUT_SECONDS
+    )
+    if existing.status_code == 200:
+        raise ConnectorError(f"Branch {branch} already exists; a pull request for this post may already be open.")
+    _create_branch(credentials, branch, _get_branch_head_sha(credentials, credentials.base_branch))
+    response = safe_request(
+        httpx.put,
+        f"{_repo_api_base(credentials)}/contents/{quote(file_path, safe='/')}",
+        json={"message": f"Add blog post: {title}", "content": base64.b64encode(markdown.encode("utf-8")).decode("ascii"), "branch": branch},
+        headers=credentials.headers,
+        timeout=REQUEST_TIMEOUT_SECONDS,
+    )
+    if response.status_code != 201:
+        raise ConnectorError(f"Could not add {file_path}: HTTP {response.status_code} {response.text[:200]}")
+    return _open_pull_request(credentials, branch, f"Add blog post: {title}", body)
+
+
 def close_pull_request(credentials: GitHubCredentials, pr_number: int) -> dict:
     response = safe_request(
         httpx.patch,
