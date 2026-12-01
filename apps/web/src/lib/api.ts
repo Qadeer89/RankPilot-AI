@@ -2191,8 +2191,9 @@ export interface ContentDraftSummary {
 }
 export interface ContentDraft extends ContentDraftSummary { body_markdown: string }
 
-export function listContentDrafts(token: string, organizationId: string, websiteId: string) {
-  return request<{ items: ContentDraftSummary[] }>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts`, { headers: authHeaders(token) });
+export type DraftView = "active" | "published" | "rejected";
+export function listContentDrafts(token: string, organizationId: string, websiteId: string, view: DraftView = "active") {
+  return request<{ items: ContentDraftSummary[]; counts: Record<DraftView, number> }>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts?view=${view}`, { headers: authHeaders(token) });
 }
 export function getContentDraft(token: string, organizationId: string, websiteId: string, draftId: string) {
   return request<ContentDraft>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts/${draftId}`, { headers: authHeaders(token) });

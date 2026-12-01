@@ -476,3 +476,15 @@ def run_growth_cycle_for_all_websites() -> int:
         return ran
     finally:
         db.close()
+
+
+@celery_app.task(name="app.tasks.scheduler.sync_content_draft_pull_requests")
+def sync_content_draft_pull_requests() -> dict:
+    """Marks a content draft published once its pull request is merged (and releases it if the PR was closed unmerged)."""
+    from app.growth.publish import sync_pull_request_states
+
+    db = SessionLocal()
+    try:
+        return sync_pull_request_states(db)
+    finally:
+        db.close()

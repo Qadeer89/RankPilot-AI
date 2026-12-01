@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
-  ApiError, ContentDraft, ContentDraftSummary, MeResponse, getContentDraft, getMe, listContentDrafts, publishContentDraft, reviewContentDraft,
+  ApiError, ContentDraft, ContentDraftSummary, DraftView, MeResponse, getContentDraft, getMe, listContentDrafts, publishContentDraft, reviewContentDraft,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import Markdown from "./Markdown";
@@ -12,6 +12,9 @@ import styles from "./drafts.module.css";
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong. Try again.");
 const LABEL: Record<string, string> = { needs_review: "Needs your review", approved: "Approved", rejected: "Rejected", published: "Published" };
+// A draft whose pull request is open is neither "approved" nor live yet: it is waiting for the merge.
+const labelFor = (d: { status: string; pr_url?: string | null }) => (d.status === "approved" && d.pr_url ? "Waiting for merge" : LABEL[d.status]);
+const VIEWS: [DraftView, string][] = [["active", "Active"], ["published", "Published"], ["rejected", "Rejected"]];
 
 export default function DraftsPage() {
   const params = useParams<{ id: string }>();
@@ -25,6 +28,8 @@ export default function DraftsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ack, setAck] = useState(false);
+  const [view, setView] = useState<DraftView>("active");
+  const [counts, setCounts] = useState<Record<DraftView, number> | null>(null);
 
   useEffect(() => {
     if (!token) { router.push("/login"); return; }
@@ -33,8 +38,8 @@ export default function DraftsPage() {
 
   const load = useCallback(() => {
     if (!token || !orgId) return;
-    listContentDrafts(token, orgId, websiteId).then((r) => setItems(r.items)).catch((e) => setError(msg(e)));
-  }, [token, orgId, websiteId]);
+    listContentDrafts(token, orgId, websiteId, view).then((r) => { setItems(r.items); setCounts(r.counts); }).catch((e) => setError(msg(e)));
+  }, [token, orgId, websiteId, view]);
   useEffect(() => { load(); }, [load]);
 
   async function show(id: string) {
@@ -67,11 +72,20 @@ export default function DraftsPage() {
         <h1>New page drafts</h1>
         <p className={styles.meta}>RankPilot researches topics for this site automatically and writes first drafts. Nothing is published to your website by this page: review, edit and publish a draft yourself, or approve it to keep it as ready.</p>
         {error && <div className={styles.error} role="alert">{error}</div>}
-        {items && items.length === 0 && <p className={styles.note} data-testid="no-drafts">No drafts yet. They appear here after the next daily growth run, once topic ideas exist.</p>}
+        {!open && (
+          <div className={styles.actions} role="tablist" aria-label="Draft views">
+            {VIEWS.map(([key, label]) => (
+              <button key={key} role="tab" aria-selected={view === key} className={`${styles.btn} ${view === key ? styles.btnPrimary : ""}`} onClick={() => setView(key)}>
+                {label}{counts ? ` (${counts[key]})` : ""}
+              </button>
+            ))}
+          </div>
+        )}
+        {items && items.length === 0 && <p className={styles.note} data-testid="no-drafts">{view === "active" ? "Nothing waiting. New drafts appear after the daily growth run; drafts that went live are under Published." : `No ${view} drafts.`}</p>}
         {!open && items?.map((d) => (
           <section key={d.id} className={styles.card} aria-label={d.title}>
             <h2>{d.title}</h2>
-            <p className={styles.meta}><span className={styles.badge}>{LABEL[d.status]}</span> Keyword: {d.keyword ?? "—"} · {d.words} words · /{d.slug}</p>
+            <p className={styles.meta}><span className={styles.badge}>{labelFor(d)}</span> Keyword: {d.keyword ?? "—"} · {d.words} words · /{d.slug}</p>
             {d.open_questions.length > 0 && <p className={styles.warn}>{d.open_questions.length} detail(s) need your confirmation before using this.</p>}
             <div className={styles.actions}><button className={styles.btn} onClick={() => show(d.id)}>Open draft</button></div>
           </section>
@@ -80,7 +94,7 @@ export default function DraftsPage() {
           <article className={styles.card} data-testid="draft">
             <button className={styles.btn} style={{ alignSelf: "flex-start" }} onClick={() => setOpen(null)}>← All drafts</button>
             <h2>{open.title}</h2>
-            <p className={styles.meta}><span className={styles.badge}>{LABEL[open.status]}</span> /{open.slug} · {open.words} words</p>
+            <p className={styles.meta}><span className={styles.badge}>{labelFor(open)}</span> /{open.slug} · {open.words} words</p>
             <p className={styles.meta}>Meta description: {open.meta_description || "—"}</p>
             {open.open_questions.length > 0 && (
               <div className={styles.warn}>

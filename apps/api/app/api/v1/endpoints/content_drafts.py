@@ -49,16 +49,22 @@ def _get(db: Session, website_id: uuid.UUID, draft_id: uuid.UUID) -> ContentDraf
 
 
 @router.get("/organizations/{organization_id}/websites/{website_id}/content-drafts")
-def list_drafts(organization_id: uuid.UUID, website_id: uuid.UUID, status_filter: str | None = None, db: Session = Depends(get_db),
+def list_drafts(organization_id: uuid.UUID, website_id: uuid.UUID, view: str = "active", db: Session = Depends(get_db),
                 _membership: Membership = Depends(RequireRole(MembershipRole.viewer))) -> dict:
     get_website_or_404(db, organization_id, website_id)
     query = db.query(ContentDraft).filter(ContentDraft.website_id == website_id)
-    if status_filter:
-        try:
-            query = query.filter(ContentDraft.status == ContentDraftStatus(status_filter))
-        except ValueError:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown status.")
-    return {"items": [_view(d) for d in query.order_by(ContentDraft.created_at.desc()).limit(100)]}
+    # "active" (default) is what still needs attention; a draft that went live (its pull request merged) or was rejected leaves it.
+    views = {
+        "active": (ContentDraftStatus.needs_review, ContentDraftStatus.approved),
+        "published": (ContentDraftStatus.published,),
+        "rejected": (ContentDraftStatus.rejected,),
+    }
+    if view != "all":
+        if view not in views:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown view.")
+        query = query.filter(ContentDraft.status.in_(views[view]))
+    counts = {k: db.query(ContentDraft).filter(ContentDraft.website_id == website_id, ContentDraft.status.in_(v)).count() for k, v in views.items()}
+    return {"items": [_view(d) for d in query.order_by(ContentDraft.created_at.desc()).limit(100)], "counts": counts}
 
 
 @router.get("/organizations/{organization_id}/websites/{website_id}/content-drafts/{draft_id}")

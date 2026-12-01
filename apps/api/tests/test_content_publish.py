@@ -171,3 +171,71 @@ def test_another_customer_cannot_publish_it(client, db_session, setup, gh):
 def test_blog_path_allowlist_is_enforced_by_the_connector_itself():
     with pytest.raises(Exception):
         github_pr.open_new_blog_post_pull_request(CREDS, "../x", "m", "t", "b")
+
+
+# ---- following the pull request: merged => published (leaves the active list); closed unmerged => released
+
+def _sent(db, site, **kw):
+    d = make_draft(db, site, **kw)
+    d.pr_url, d.pr_number = "https://github.com/o/r/pull/9", 9
+    db.commit()
+    return d
+
+
+def _pr_state(monkeypatch, **state):
+    monkeypatch.setattr(publish.github_pr, "get_pull_request", lambda creds, n: state)
+
+
+def test_merged_pr_marks_the_draft_published_and_it_leaves_the_active_list(client, db_session, setup, monkeypatch):
+    headers, org, site = setup
+    draft = _sent(db_session, site)
+    base = f"/api/v1/organizations/{org}/websites/{site.id}/content-drafts"
+    assert [i["id"] for i in client.get(base, headers=headers).json()["items"]] == [str(draft.id)]
+    _pr_state(monkeypatch, merged=True, state="closed")
+    assert publish.sync_pull_request_states(db_session) == {"published": 1, "closed": 0, "checked": 1}
+    body = client.get(base, headers=headers).json()
+    assert body["items"] == [] and body["counts"] == {"active": 0, "published": 1, "rejected": 0}
+    assert [i["status"] for i in client.get(f"{base}?view=published", headers=headers).json()["items"]] == ["published"]
+
+
+def test_an_open_pr_changes_nothing(client, db_session, setup, monkeypatch):
+    headers, org, site = setup
+    draft = _sent(db_session, site)
+    _pr_state(monkeypatch, merged=False, state="open")
+    assert publish.sync_pull_request_states(db_session)["published"] == 0
+    db_session.refresh(draft)
+    assert draft.status == ContentDraftStatus.approved and draft.pr_number == 9
+
+
+def test_a_pr_closed_without_merging_releases_the_draft(client, db_session, setup, monkeypatch):
+    headers, org, site = setup
+    draft = _sent(db_session, site)
+    _pr_state(monkeypatch, merged=False, state="closed")
+    assert publish.sync_pull_request_states(db_session)["closed"] == 1
+    db_session.refresh(draft)
+    assert draft.status == ContentDraftStatus.approved and draft.pr_number is None and "closed without merging" in draft.review_note
+
+
+def test_github_being_unreachable_leaves_the_draft_alone(client, db_session, setup, monkeypatch):
+    headers, org, site = setup
+    draft = _sent(db_session, site)
+
+    def boom(creds, n):
+        raise RuntimeError("network")
+    monkeypatch.setattr(publish.github_pr, "get_pull_request", boom)
+    assert publish.sync_pull_request_states(db_session)["checked"] == 0
+    db_session.refresh(draft)
+    assert draft.status == ContentDraftStatus.approved and draft.pr_number == 9
+
+
+def test_rejected_drafts_leave_the_active_list_and_unknown_views_are_refused(client, db_session, setup):
+    headers, org, site = setup
+    make_draft(db_session, site)  # slug "a-title"
+    rejected = make_draft(db_session, site)
+    rejected.status, rejected.slug = ContentDraftStatus.rejected, "rejected-one"
+    db_session.commit()
+    base = f"/api/v1/organizations/{org}/websites/{site.id}/content-drafts"
+    assert [i["slug"] for i in client.get(base, headers=headers).json()["items"]] == ["a-title"]
+    assert [i["slug"] for i in client.get(f"{base}?view=rejected", headers=headers).json()["items"]] == ["rejected-one"]
+    assert len(client.get(f"{base}?view=all", headers=headers).json()["items"]) == 2
+    assert client.get(f"{base}?view=bogus", headers=headers).status_code == 422

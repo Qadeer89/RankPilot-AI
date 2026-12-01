@@ -77,3 +77,29 @@ def publish_as_pull_request(db: Session, website: Website, draft: ContentDraft, 
         raise PublishBlocked("github_error", str(exc), 502) from exc
     draft.pr_url, draft.pr_number, draft.pr_opened_at = pr["html_url"], pr["number"], datetime.now(timezone.utc)
     return {"pr_url": draft.pr_url, "pr_number": draft.pr_number}
+
+
+def sync_pull_request_states(db: Session) -> dict:
+    """Follows the pull requests this app opened. A merged PR means the post is live: the draft becomes `published` and leaves the active
+    list. A PR closed without merging is forgotten, so the draft returns to "approved, not sent". Anything that cannot be checked right now
+    (GitHub unreachable, connector disconnected) is left as it is and tried again on the next run."""
+    result = {"published": 0, "closed": 0, "checked": 0}
+    drafts = db.query(ContentDraft).filter(ContentDraft.status == ContentDraftStatus.approved, ContentDraft.pr_number.isnot(None)).all()
+    for draft in drafts:
+        website = db.get(Website, draft.website_id)
+        if website is None:
+            continue
+        try:
+            pr = github_pr.get_pull_request(get_github_credentials(db, website), draft.pr_number)
+        except Exception:  # noqa: BLE001 - try again next time
+            continue
+        result["checked"] += 1
+        if pr.get("merged"):
+            draft.status = ContentDraftStatus.published
+            result["published"] += 1
+        elif pr.get("state") == "closed":
+            draft.review_note = ((draft.review_note + " | ") if draft.review_note else "") + f"Pull request #{draft.pr_number} was closed without merging."
+            draft.pr_url = draft.pr_number = draft.pr_opened_at = None
+            result["closed"] += 1
+    db.commit()
+    return result

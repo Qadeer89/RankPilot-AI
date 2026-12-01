@@ -14,7 +14,7 @@ async function open(page: import("@playwright/test").Page) {
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: h });
     let json: unknown = { detail: "x" };
     if (p.endsWith("/me")) json = { user: { id: "u1", email: "o@example.com", is_platform_admin: false, is_super_admin: false, email_verified: true }, organizations: [{ id: ORG, name: "Org", slug: "org", role: "owner" }] };
-    else if (p.endsWith("/content-drafts")) json = { items: [summary] };
+    else if (p.endsWith("/content-drafts")) json = { items: [summary], counts: { active: 1, published: 3, rejected: 0 } };
     else if (p.endsWith("/publish")) { published.push(route.request().postData() ?? ""); json = { ...summary, status: "approved", pr_url: "https://github.com/o/r/pull/9", pr_number: 9, body_markdown: "## Hi\n\nBody" }; }
     else if (p.endsWith("/review")) { reviewed.push(route.request().postData() ?? ""); json = { ...summary, status: "approved", body_markdown: "## Hi\n\nBody **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" }; }
     else if (p.endsWith("/content-drafts/d1")) json = { ...summary, body_markdown: "## Hi\n\nBody **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" };
@@ -27,6 +27,7 @@ async function open(page: import("@playwright/test").Page) {
 test("drafts are listed with what needs confirming, and approving never claims anything was published", async ({ page }) => {
   const { reviewed, published } = await open(page);
   await expect(page.getByText("All about topic one")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Published (3)" })).toBeVisible();
   await expect(page.getByText("1 detail(s) need your confirmation")).toBeVisible();
   await page.getByRole("button", { name: "Open draft" }).click();
   await expect(page.getByTestId("draft")).toContainText("[CONFIRM: phone number]");
@@ -49,5 +50,6 @@ test("drafts are listed with what needs confirming, and approving never claims a
   await send.click();
   await expect.poll(() => published.length).toBe(1);
   expect(published[0]).toContain('"acknowledge_open_questions":true');
+  await expect(page.getByTestId("draft")).toContainText("Waiting for merge");
   await expect(page.getByTestId("pr-opened")).toContainText("Nothing is live until you review and merge it");
 });

@@ -16,6 +16,8 @@ Already automatic before: scheduled crawls, Search Console / GA4 sync, weekly re
 ## Publishing an approved draft (GitHub-connected projects)
 On an approved draft, **Open a pull request on my site** adds ONE new file, `content/blog/<slug>.md`, on a new branch `rankpilot/blog-<slug>` and opens a pull request. Nothing is merged or live until a person merges it (the site's CI runs first). Refused when: the draft is not approved; a `[CONFIRM: ...]` marker remains; open questions were not acknowledged; the slug is not a plain lowercase slug; the repo has no blog scaffold (`lib/blog.ts`); the post or branch already exists. The site's own build also skips any post that contains `[CONFIRM`. Needs the blog scaffold on the site (Leadflow: merged and live).
 
+**Lifecycle in the screen:** Needs your review → Approved → *Waiting for merge* (pull request open) → **Published** (PR merged). A scheduler task checks the open pull requests every 10 minutes: a merged PR makes the draft `published` and it leaves the Active list (it stays under the *Published* tab); a PR closed without merging releases the draft back to *Approved* so it can be sent again. Rejected drafts live under *Rejected*.
+
 ## Follows the connected CMS
 The job records which connector each project has (Sanity, GitHub, WordPress, Shopify, Webflow). GitHub-connected projects with the blog scaffold can publish through a pull request (above). Sanity, WordPress, Shopify and Webflow cannot create a new page yet: publish those drafts manually (Download as Markdown). Each needs that site's content structure first, and will stay behind approval.
 
