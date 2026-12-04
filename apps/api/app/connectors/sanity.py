@@ -281,3 +281,27 @@ def article_state(credentials: SanityCredentials, base_id: str) -> str:
     rows = _run_query(credentials, "*[_id in [$pub, $draft]]{_id}", {"pub": base_id, "draft": f"drafts.{base_id}"}) or []
     ids = {r["_id"] for r in rows}
     return "published" if base_id in ids else "draft" if f"drafts.{base_id}" in ids else "missing"
+
+
+def publish_blog_document(credentials: SanityCredentials, slug: str, title: str, excerpt: str, markdown: str, seo_description: str, *, author: str, image_ref: str,
+                          alt: str, published_at: str) -> dict:
+    """Creates ONE blog article that is live immediately (published id, publishedAt set). Used only by the opt-in auto-publish lane, with the byline and
+    image the owner configured. Same safety checks as the draft route: valid slug, slug not used by any article, a successful write."""
+    if not _SLUG_RE.match(slug or ""):
+        raise ConnectorError(f"'{slug}' is not a valid slug.")
+    if not re.fullmatch(r"image-[A-Za-z0-9]+-\d+x\d+-[a-z0-9]+", image_ref or ""):
+        raise ConnectorError("The configured featured image is not a valid Sanity image asset reference.")
+    taken = _run_query(credentials, f'*[_type == "{DOCUMENT_TYPE}" && (slug.current == $slug || _id in [$pub, $draft])][0]._id', {"slug": slug, "pub": _base_id(slug), "draft": f"drafts.{_base_id(slug)}"})
+    if taken:
+        raise ConnectorError(f"A blog article with the slug '{slug}' already exists in Sanity ({taken}).")
+    doc = {
+        "_id": _base_id(slug), "_type": DOCUMENT_TYPE, "title": title, "slug": {"_type": "slug", "current": slug}, "excerpt": excerpt,
+        "content": markdown_to_portable_text(markdown), "author": author, "publishedAt": published_at, "seoDescription": seo_description[:160], "noIndex": False,
+        "featuredImage": {"_type": "image", "asset": {"_type": "reference", "_ref": image_ref}, "alt": alt[:200]},
+    }
+    response = safe_request(
+        httpx.post, _mutate_url(credentials), json={"mutations": [{"create": doc}]}, headers=credentials.headers, timeout=REQUEST_TIMEOUT_SECONDS,
+    )
+    if response.status_code != 200:
+        raise ConnectorError(f"Could not publish the Sanity article: HTTP {response.status_code} {response.text[:200]}")
+    return {"id": doc["_id"]}

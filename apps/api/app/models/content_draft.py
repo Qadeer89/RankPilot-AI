@@ -9,7 +9,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -49,3 +49,24 @@ class ContentDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     pr_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # For CMS connectors that create a draft document instead of a pull request (Sanity): the document id, followed until a person publishes it.
     external_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Auto-publish lane (opt-in per project, see app/growth/autopublish.py): when it is due, and when it actually went live.
+    auto_publish_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AutoPublishSetting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Per-project opt-in for publishing eligible drafts without a person approving each one. OFF unless a person turns it on, with the risks acknowledged."""
+
+    __tablename__ = "auto_publish_settings"
+
+    website_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("websites.id", ondelete="CASCADE"), nullable=False, unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    delay_hours: Mapped[int] = mapped_column(Integer, default=48, nullable=False)
+    weekly_limit: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # What goes on the article because an AI draft must not invent them: a byline the owner chooses (never a real person's name by default),
+    # the Sanity image asset used as the featured image, and a disclaimer appended to every auto-published article.
+    author_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    image_ref: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    disclaimer: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    enabled_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

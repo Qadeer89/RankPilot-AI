@@ -35,7 +35,7 @@ from app.models.crawl_frontier import CrawlFrontier, FrontierState
 from app.models.crawl_job import CrawlJob, CrawlStatus, CrawlTrigger
 from app.models.ga4_daily_metric import Ga4DailyMetric
 from app.models.ga4_landing_page_metric import Ga4LandingPageMetric
-from app.models.content_draft import ContentDraft, ContentDraftStatus
+from app.models.content_draft import AutoPublishSetting, ContentDraft, ContentDraftStatus
 from app.models.growth_recommendation import GrowthRecommendation, RecommendationLevel, RecommendationStatus
 from app.models.keyword_idea import (
     KeywordDataClassification,
@@ -114,6 +114,7 @@ __all__ = [
     "EmailVerificationToken",
     "BillingCustomer",
     "BillingPlan",
+    "AutoPublishSetting",
     "ContentDraft",
     "ContentDraftStatus",
     "BillingEvent",

@@ -488,3 +488,16 @@ def sync_content_draft_pull_requests() -> dict:
         return sync_pull_request_states(db)
     finally:
         db.close()
+
+
+@celery_app.task(name="app.tasks.scheduler.run_auto_publish")
+def run_auto_publish() -> dict:
+    """Opt-in auto-publish lane (app/growth/autopublish.py): schedules eligible drafts and publishes the ones that are due. Does nothing for a
+    project that has not switched it on."""
+    from app.growth.autopublish import run_all
+
+    db = SessionLocal()
+    try:
+        return run_all(db)
+    finally:
+        db.close()

@@ -2187,7 +2187,7 @@ export interface ContentDraftSummary {
   id: string; keyword: string | null; content_type: string; title: string; slug: string; meta_description: string;
   status: "needs_review" | "approved" | "rejected" | "published"; open_questions: string[]; internal_link_topics: string[];
   created_at: string | null; reviewed_at: string | null; review_note: string | null; words: number;
-  pr_url?: string | null; pr_number?: number | null; sent_via?: "github" | "sanity" | null;
+  pr_url?: string | null; pr_number?: number | null; sent_via?: "github" | "sanity" | null; auto_publish_at?: string | null; auto_published?: boolean;
 }
 export interface ContentDraft extends ContentDraftSummary { body_markdown: string }
 
@@ -2214,4 +2214,15 @@ export function editContentDraft(token: string, organizationId: string, websiteI
   return request<ContentDraft>(`/organizations/${organizationId}/websites/${websiteId}/content-drafts/${draftId}`, {
     method: "PATCH", headers: authHeaders(token), body: JSON.stringify(fields),
   });
+}
+
+export interface AutoPublishSettings {
+  enabled: boolean; delay_hours: number; weekly_limit: number; author_name: string; image_ref: string; disclaimer: string;
+  scheduled: { id: string; title: string; at: string }[]; rules: { min_words: number; min_delay_hours: number; max_weekly_limit: number };
+}
+export function getAutoPublish(token: string, organizationId: string, websiteId: string) {
+  return request<AutoPublishSettings>(`/organizations/${organizationId}/websites/${websiteId}/auto-publish`, { headers: authHeaders(token) });
+}
+export function setAutoPublish(token: string, organizationId: string, websiteId: string, body: Partial<AutoPublishSettings> & { enabled: boolean; acknowledge_risk?: boolean; reason?: string }) {
+  return request<AutoPublishSettings>(`/organizations/${organizationId}/websites/${websiteId}/auto-publish`, { method: "PUT", headers: authHeaders(token), body: JSON.stringify(body) });
 }

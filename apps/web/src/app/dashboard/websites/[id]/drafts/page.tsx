@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
-  ApiError, ContentDraft, ContentDraftSummary, DraftView, MeResponse, editContentDraft, getContentDraft, getMe, listContentDrafts, publishContentDraft, reviewContentDraft,
+  ApiError, ContentDraft, ContentDraftSummary, DraftView, MeResponse, editContentDraft, getAutoPublish, getContentDraft, getMe, setAutoPublish, AutoPublishSettings, listContentDrafts, publishContentDraft, reviewContentDraft,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import Markdown from "./Markdown";
@@ -13,7 +13,9 @@ import styles from "./drafts.module.css";
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong. Try again.");
 const LABEL: Record<string, string> = { needs_review: "Needs your review", approved: "Approved", rejected: "Rejected", published: "Published" };
 // A draft whose pull request is open is neither "approved" nor live yet: it is waiting for the merge.
-const labelFor = (d: { status: string; pr_url?: string | null; sent_via?: string | null }) => (d.status === "approved" && d.pr_url ? (d.sent_via === "sanity" ? "Waiting for Publish in Studio" : "Waiting for merge") : LABEL[d.status]);
+const labelFor = (d: { status: string; pr_url?: string | null; sent_via?: string | null; auto_publish_at?: string | null }) =>
+  d.status === "needs_review" && d.auto_publish_at ? `Goes live ${new Date(d.auto_publish_at).toLocaleString()} unless you reject it`
+    : d.status === "approved" && d.pr_url ? (d.sent_via === "sanity" ? "Waiting for Publish in Studio" : "Waiting for merge") : LABEL[d.status];
 const VIEWS: [DraftView, string][] = [["active", "Active"], ["published", "Published"], ["rejected", "Rejected"]];
 
 export default function DraftsPage() {
@@ -28,6 +30,8 @@ export default function DraftsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ack, setAck] = useState(false);
+  const [auto, setAuto] = useState<AutoPublishSettings | null>(null);
+  const [autoForm, setAutoForm] = useState<{ author: string; image: string; delay: string; limit: string; disclaimer: string; reason: string; risk: boolean } | null>(null);
   const [editing, setEditing] = useState<{ title: string; slug: string; meta: string; body: string } | null>(null);
   const [view, setView] = useState<DraftView>("active");
   const [counts, setCounts] = useState<Record<DraftView, number> | null>(null);
@@ -42,6 +46,21 @@ export default function DraftsPage() {
     listContentDrafts(token, orgId, websiteId, view).then((r) => { setItems(r.items); setCounts(r.counts); }).catch((e) => setError(msg(e)));
   }, [token, orgId, websiteId, view]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!token || !orgId) return;
+    getAutoPublish(token, orgId, websiteId).then(setAuto).catch(() => setAuto(null));
+  }, [token, orgId, websiteId, items]);
+  async function saveAuto(enabled: boolean) {
+    if (!token || !orgId) return;
+    setBusy(true);
+    try {
+      const f = autoForm;
+      setAuto(await setAutoPublish(token, orgId, websiteId, enabled
+        ? { enabled: true, author_name: f?.author ?? "", image_ref: f?.image ?? "", delay_hours: Number(f?.delay ?? 48), weekly_limit: Number(f?.limit ?? 1), disclaimer: f?.disclaimer ?? "", acknowledge_risk: Boolean(f?.risk), reason: f?.reason ?? "" }
+        : { enabled: false }));
+      setAutoForm(null); setError(null); load();
+    } catch (e) { setError(msg(e)); } finally { setBusy(false); }
+  }
 
   async function show(id: string) {
     if (!token || !orgId) return;
@@ -81,6 +100,38 @@ export default function DraftsPage() {
         <h1>New page drafts</h1>
         <p className={styles.meta}>RankPilot researches topics for this site automatically and writes first drafts. Nothing is published to your website by this page: review, edit and publish a draft yourself, or approve it to keep it as ready.</p>
         {error && <div className={styles.error} role="alert">{error}</div>}
+        {!open && auto && (
+          <section className={styles.card} data-testid="auto-publish" aria-label="Automatic publishing">
+            <h2>Automatic publishing: {auto.enabled ? "ON" : "off"}</h2>
+            {auto.enabled ? (
+              <>
+                <p className={styles.meta}>Eligible drafts go live by themselves {auto.delay_hours} hours after they are scheduled, at most {auto.weekly_limit} per week, with the byline &ldquo;{auto.author_name}&rdquo; and your disclaimer. Reject a scheduled draft to stop it.</p>
+                {auto.scheduled.length > 0 && <ul className={styles.meta}>{auto.scheduled.map((d) => <li key={d.id}>{d.title}: goes live {new Date(d.at).toLocaleString()}</li>)}</ul>}
+                <div className={styles.actions}><button className={styles.btn} disabled={busy} onClick={() => saveAuto(false)}>Turn off (cancels everything scheduled)</button></div>
+              </>
+            ) : autoForm ? (
+              <>
+                <p className={styles.warn}>Eligible drafts will be published WITHOUT you reading them first, after a delay. Only drafts with no open questions, at least {auto.rules.min_words} words and no medical-advice or guarantee wording qualify; everything else still waits for you. Anything wrong that goes live reflects on your business.</p>
+                <label className={styles.meta}>Byline shown on articles (not a real person unless you choose so)<input style={{ width: "100%" }} value={autoForm.author} onChange={(e) => setAutoForm({ ...autoForm, author: e.target.value })} /></label>
+                <label className={styles.meta}>Featured image: Sanity image asset id (like image-abc123-1200x800-jpg)<input style={{ width: "100%" }} value={autoForm.image} onChange={(e) => setAutoForm({ ...autoForm, image: e.target.value })} /></label>
+                <label className={styles.meta}>Hours before it goes live (24 to 168)<input value={autoForm.delay} onChange={(e) => setAutoForm({ ...autoForm, delay: e.target.value })} /></label>
+                <label className={styles.meta}>Articles per week (1 to {auto.rules.max_weekly_limit})<input value={autoForm.limit} onChange={(e) => setAutoForm({ ...autoForm, limit: e.target.value })} /></label>
+                <label className={styles.meta}>Disclaimer added to every article<textarea style={{ width: "100%" }} value={autoForm.disclaimer} onChange={(e) => setAutoForm({ ...autoForm, disclaimer: e.target.value })} /></label>
+                <label className={styles.meta}>Why you are turning this on (recorded)<input style={{ width: "100%" }} value={autoForm.reason} onChange={(e) => setAutoForm({ ...autoForm, reason: e.target.value })} /></label>
+                <label className={styles.meta} style={{ display: "flex", gap: 6 }}><input type="checkbox" checked={autoForm.risk} onChange={(e) => setAutoForm({ ...autoForm, risk: e.target.checked })} /> I understand articles can go live without my reading them first</label>
+                <div className={styles.actions}>
+                  <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy || !autoForm.risk} onClick={() => saveAuto(true)}>Turn on</button>
+                  <button className={styles.btn} onClick={() => setAutoForm(null)}>Cancel</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className={styles.meta}>Off. Every draft waits for your approval.</p>
+                <div className={styles.actions}><button className={styles.btn} onClick={() => setAutoForm({ author: auto.author_name, image: auto.image_ref, delay: String(auto.delay_hours), limit: String(auto.weekly_limit), disclaimer: auto.disclaimer, reason: "", risk: false })}>Set up automatic publishing</button></div>
+              </>
+            )}
+          </section>
+        )}
         {!open && (
           <div className={styles.actions} role="tablist" aria-label="Draft views">
             {VIEWS.map(([key, label]) => (

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.ai.content_draft_agent import clean_slug, review_flags
@@ -14,7 +14,10 @@ from app.growth.publish import PublishBlocked, publish_draft as send_draft_to_si
 from app.core.resources import get_website_or_404
 from app.db.session import get_db
 from app.models.audit_event import AuditEvent
-from app.models.content_draft import ContentDraft, ContentDraftStatus
+from app.execution.connections import get_connected_content_connector
+from app.growth import autopublish
+from app.models.content_draft import AutoPublishSetting, ContentDraft, ContentDraftStatus
+from app.models.website_connection import ConnectorType
 from app.models.membership import Membership, MembershipRole
 from app.models.user import User
 
@@ -42,7 +45,7 @@ def _view(d: ContentDraft, full: bool = False) -> dict:
         "id": str(d.id), "keyword": d.keyword, "content_type": d.content_type, "title": d.title, "slug": d.slug, "meta_description": d.meta_description,
         "status": d.status.value, "open_questions": d.open_questions_json, "internal_link_topics": d.internal_link_suggestions_json,
         "created_at": d.created_at.isoformat() if d.created_at else None, "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None,
-        "review_note": d.review_note, "pr_url": d.pr_url, "pr_number": d.pr_number, "sent_via": "sanity" if d.external_ref else ("github" if d.pr_number else None), "words": len(d.body_markdown.split()),
+        "review_note": d.review_note, "auto_publish_at": d.auto_publish_at.isoformat() if d.auto_publish_at else None, "auto_published": d.auto_published_at is not None, "pr_url": d.pr_url, "pr_number": d.pr_number, "sent_via": "sanity" if d.external_ref else ("github" if d.pr_number else None), "words": len(d.body_markdown.split()),
     }
     if full:
         base["body_markdown"] = d.body_markdown
@@ -94,6 +97,7 @@ def review_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uu
     if payload.decision == "approve" and draft.open_questions_json and "[CONFIRM:" in draft.body_markdown:
         # Not blocked: the person may fill the markers in elsewhere. They are told plainly instead of being let to assume it is final.
         pass
+    draft.auto_publish_at = None  # a person's decision always replaces the automatic schedule
     draft.status = ContentDraftStatus.approved if payload.decision == "approve" else ContentDraftStatus.rejected
     draft.reviewed_by, draft.reviewed_at, draft.review_note = user.id, datetime.now(timezone.utc), (payload.note or None)
     db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action=f"content_draft.{payload.decision}", resource_type="content_draft",
@@ -145,6 +149,7 @@ def edit_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uuid
         draft.body_markdown = payload.body_markdown.strip()
     # Questions the writer asked the person stay; every automatic flag is recomputed from the current text.
     kept = [q for q in (draft.open_questions_json or []) if not q.startswith("[CONFIRM")]
+    draft.auto_publish_at = None  # an edited draft is looked at again from scratch
     draft.open_questions_json = list(dict.fromkeys(kept + review_flags(f"{draft.title}\n{draft.meta_description}\n{draft.body_markdown}")))
     if draft.status == ContentDraftStatus.approved:
         draft.status, draft.reviewed_by, draft.reviewed_at = ContentDraftStatus.needs_review, None, None
@@ -152,3 +157,72 @@ def edit_draft(organization_id: uuid.UUID, website_id: uuid.UUID, draft_id: uuid
                       resource_id=str(draft.id), metadata_json={"website_id": str(website_id)}))
     db.commit()
     return _view(draft, full=True)
+
+
+class AutoPublishRequest(BaseModel):
+    enabled: bool
+    delay_hours: int = Field(default=48, ge=24, le=168)
+    weekly_limit: int = Field(default=1, ge=1, le=autopublish.MAX_WEEKLY_LIMIT)
+    author_name: str = Field(default="", max_length=120)
+    image_ref: str = Field(default="", max_length=200)
+    disclaimer: str = Field(default="", max_length=600)
+    acknowledge_risk: bool = False
+    reason: str = ""
+
+
+def _setting_view(db: Session, website_id: uuid.UUID, setting: AutoPublishSetting | None) -> dict:
+    scheduled = (
+        db.query(ContentDraft).filter(ContentDraft.website_id == website_id, ContentDraft.status == ContentDraftStatus.needs_review, ContentDraft.auto_publish_at.isnot(None))
+        .order_by(ContentDraft.auto_publish_at).all()
+    )
+    return {
+        "enabled": bool(setting and setting.enabled), "delay_hours": setting.delay_hours if setting else 48, "weekly_limit": setting.weekly_limit if setting else 1,
+        "author_name": setting.author_name if setting else "", "image_ref": setting.image_ref if setting else "",
+        "disclaimer": (setting.disclaimer if setting and setting.disclaimer else autopublish.DEFAULT_DISCLAIMER),
+        "scheduled": [{"id": str(d.id), "title": d.title, "at": d.auto_publish_at.isoformat()} for d in scheduled],
+        "rules": {"min_words": autopublish.MIN_WORDS, "min_delay_hours": autopublish.MIN_DELAY_HOURS, "max_weekly_limit": autopublish.MAX_WEEKLY_LIMIT},
+    }
+
+
+@router.get("/organizations/{organization_id}/websites/{website_id}/auto-publish")
+def get_auto_publish(organization_id: uuid.UUID, website_id: uuid.UUID, db: Session = Depends(get_db),
+                     _membership: Membership = Depends(RequireRole(MembershipRole.viewer))) -> dict:
+    get_website_or_404(db, organization_id, website_id)
+    return _setting_view(db, website_id, autopublish.settings_for(db, website_id))
+
+
+@router.put("/organizations/{organization_id}/websites/{website_id}/auto-publish")
+def set_auto_publish(organization_id: uuid.UUID, website_id: uuid.UUID, payload: AutoPublishRequest, db: Session = Depends(get_db),
+                     _membership: Membership = Depends(RequireRole(MembershipRole.admin)), user: User = Depends(get_current_user)) -> dict:
+    """Turns the opt-in auto-publish lane on or off for one project. Turning it ON needs a Sanity connection, a byline, a featured image and an
+    explicit acknowledgement of the risk; turning it OFF always works and cancels everything scheduled."""
+    website = get_website_or_404(db, organization_id, website_id)
+    setting = autopublish.settings_for(db, website_id)
+    if payload.enabled:
+        if get_connected_content_connector(db, website) != ConnectorType.sanity:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="Auto-publish is available for projects connected to Sanity.")
+        if not payload.acknowledge_risk or not payload.reason.strip():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Confirm that you understand the risk and give a reason.")
+        if not payload.author_name.strip():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Choose the byline to show on automatically published articles.")
+        import re as _re
+
+        if not _re.fullmatch(r"image-[A-Za-z0-9]+-\d+x\d+-[a-z0-9]+", payload.image_ref.strip()):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The featured image must be a Sanity image asset id like image-abc123-1200x800-jpg.")
+    if setting is None:
+        setting = AutoPublishSetting(website_id=website_id)
+        db.add(setting)
+    was_enabled = setting.enabled
+    setting.enabled, setting.delay_hours, setting.weekly_limit = payload.enabled, payload.delay_hours, payload.weekly_limit
+    setting.author_name, setting.image_ref = payload.author_name.strip(), payload.image_ref.strip()
+    setting.disclaimer = payload.disclaimer.strip() or autopublish.DEFAULT_DISCLAIMER
+    if payload.enabled and not was_enabled:
+        setting.enabled_by, setting.enabled_at = user.id, datetime.now(timezone.utc)
+    if not payload.enabled:  # the kill switch also cancels everything that was scheduled
+        for d in db.query(ContentDraft).filter(ContentDraft.website_id == website_id, ContentDraft.auto_publish_at.isnot(None), ContentDraft.status == ContentDraftStatus.needs_review):
+            d.auto_publish_at = None
+    db.add(AuditEvent(organization_id=organization_id, actor_user_id=user.id, action="auto_publish.enabled" if payload.enabled else "auto_publish.disabled",
+                      resource_type="website", resource_id=str(website_id),
+                      metadata_json={"delay_hours": payload.delay_hours, "weekly_limit": payload.weekly_limit, "reason": payload.reason.strip()[:300]}))
+    db.commit()
+    return _setting_view(db, website_id, setting)

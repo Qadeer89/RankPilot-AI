@@ -28,6 +28,10 @@ celery_app.conf.update(
 )
 
 celery_app.conf.beat_schedule = {
+    "run-auto-publish": {
+        "task": "app.tasks.scheduler.run_auto_publish",
+        "schedule": crontab(minute="*/15"),
+    },
     "sync-content-draft-pull-requests": {
         "task": "app.tasks.scheduler.sync_content_draft_pull_requests",
         "schedule": crontab(minute="*/10"),
