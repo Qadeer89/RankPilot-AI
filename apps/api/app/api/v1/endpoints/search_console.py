@@ -253,3 +253,14 @@ def get_search_performance_intelligence(
         keyword_cannibalization=cannibalization,
         new_queries=new_queries,
     )
+
+
+@router.get("/organizations/{organization_id}/integrations/health")
+def integrations_health(
+    organization_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _membership: Membership = Depends(RequireRole(MembershipRole.viewer)),
+) -> dict:
+    """Which Google connections of this workspace need to be reconnected. Read-only; no token or secret is ever returned."""
+    items = token_store.connection_health(db, organization_id)
+    return {"items": items, "needs_attention": [i for i in items if i["needs_reconnect"]]}

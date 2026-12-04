@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { MeResponse, getMe } from "@/lib/api";
+import { MeResponse, getIntegrationsHealth, getMe } from "@/lib/api";
 import { clearToken, getToken } from "@/lib/auth";
 import ChatLauncher from "@/components/chat/ChatLauncher";
 import styles from "./AppShell.module.css";
@@ -19,6 +19,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [broken, setBroken] = useState<string[]>([]);
 
   useEffect(() => {
     const token = getToken();
@@ -30,6 +31,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         // the shell just has nothing to show in the account menu here.
       });
   }, []);
+
+  // A Google connection that stopped working (for example after a Google password change) otherwise fails silently every night.
+  const orgId = me?.organizations[0]?.id;
+  useEffect(() => {
+    const token = getToken();
+    if (!token || !orgId) return;
+    getIntegrationsHealth(token, orgId).then((h) => setBroken(h.needs_attention.map((i) => i.label))).catch(() => setBroken([]));
+  }, [orgId, pathname]);
 
   function handleLogout() {
     clearToken();
@@ -134,6 +143,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </button>
           <span className={styles.topbarBrandMobile}>RankPilot AI</span>
         </header>
+        {broken.length > 0 && (
+          <div role="alert" data-testid="reconnect-banner" style={{ background: "#fde1e1", color: "#8a1c1c", padding: "10px 16px", fontSize: 14 }}>
+            <strong>{broken.join(" and ")} needs to be reconnected.</strong> Google stopped accepting the saved login (this happens after a password change), so RankPilot&apos;s data
+            from it is going out of date. Open a project&apos;s <Link href="/dashboard" style={{ textDecoration: "underline" }}>Integrations</Link> and press Reconnect.
+          </div>
+        )}
         <div className={styles.content}>{children}</div>
       </div>
 

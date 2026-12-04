@@ -2226,3 +2226,8 @@ export function getAutoPublish(token: string, organizationId: string, websiteId:
 export function setAutoPublish(token: string, organizationId: string, websiteId: string, body: Partial<AutoPublishSettings> & { enabled: boolean; acknowledge_risk?: boolean; reason?: string }) {
   return request<AutoPublishSettings>(`/organizations/${organizationId}/websites/${websiteId}/auto-publish`, { method: "PUT", headers: authHeaders(token), body: JSON.stringify(body) });
 }
+
+export interface IntegrationHealth { items: { provider: string; label: string; status: string; needs_reconnect: boolean }[]; needs_attention: { provider: string; label: string }[] }
+export function getIntegrationsHealth(token: string, organizationId: string) {
+  return request<IntegrationHealth>(`/organizations/${organizationId}/integrations/health`, { headers: authHeaders(token) });
+}

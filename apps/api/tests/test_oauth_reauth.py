@@ -103,3 +103,64 @@ def test_reconnecting_restores_the_connection(db_session):
     )
     assert token_store.get_valid_access_token(db_session, org.id, OAuthProvider.google_analytics,
                                               refresh_fn=lambda t: pytest.fail("fresh token")) == "new"
+
+
+# ---- the owner is told when a connection stops working, and the dashboard can show it
+
+def test_the_owner_is_alerted_once_when_a_revoked_token_breaks_the_connection(db_session, monkeypatch):
+    org = _expired_connection(db_session)
+    sent = []
+    import app.notifications.dispatch as dispatch
+    monkeypatch.setattr(dispatch, "notify_organization", lambda db, organization, **kw: sent.append(kw))
+
+    def refresh(_token):
+        raise GoogleReauthRequired("revoked")
+
+    with pytest.raises(GoogleReauthRequired):
+        token_store.get_valid_access_token(db_session, org.id, OAuthProvider.google_analytics, refresh_fn=refresh)
+    assert len(sent) == 1 and sent[0]["event_type"] == "integration_reconnect_needed" and "Google Analytics" in sent[0]["subject"]
+    # later scheduled syncs fail fast and do NOT repeat the alert every night
+    for _ in range(3):
+        with pytest.raises(LookupError):
+            token_store.get_valid_access_token(db_session, org.id, OAuthProvider.google_analytics, refresh_fn=lambda t: pytest.fail("no call"))
+    assert len(sent) == 1
+
+
+def test_a_transient_failure_sends_no_alert_and_an_alert_failure_never_hides_the_problem(db_session, monkeypatch):
+    org = _expired_connection(db_session)
+    sent = []
+    import app.notifications.dispatch as dispatch
+    monkeypatch.setattr(dispatch, "notify_organization", lambda db, organization, **kw: sent.append(kw))
+
+    def transient(_token):
+        raise GoogleApiError("HTTP 503")
+
+    with pytest.raises(GoogleApiError):
+        token_store.get_valid_access_token(db_session, org.id, OAuthProvider.google_analytics, refresh_fn=transient)
+    assert sent == []
+
+    def broken_notifier(db, organization, **kw):
+        raise RuntimeError("smtp down")
+    monkeypatch.setattr(dispatch, "notify_organization", broken_notifier)
+
+    def revoked(_token):
+        raise GoogleReauthRequired("revoked")
+
+    with pytest.raises(GoogleReauthRequired):  # the original error still surfaces
+        token_store.get_valid_access_token(db_session, org.id, OAuthProvider.google_analytics, refresh_fn=revoked)
+
+
+def test_health_endpoint_flags_only_broken_connections(client, db_session):
+    from tests.billing_helpers import register
+    headers, org_id = register(client, "health@example.com")
+    org_uuid = uuid.UUID(org_id)
+    for provider, status in ((OAuthProvider.google_search_console, OAuthConnectionStatus.error), (OAuthProvider.google_analytics, OAuthConnectionStatus.disconnected)):
+        token_store.upsert_connection(db_session, org_uuid, provider, TokenSet(access_token="a", refresh_token="r", expires_at=None, scope="s", token_type="Bearer"))
+        db_session.query(OAuthConnection).filter(OAuthConnection.organization_id == org_uuid, OAuthConnection.provider == provider).one().status = status
+    db_session.commit()
+    body = client.get(f"/api/v1/organizations/{org_id}/integrations/health", headers=headers).json()
+    assert [i["provider"] for i in body["needs_attention"]] == ["google_search_console"]  # a disconnect the owner chose is not an alert
+    assert "token" not in str(body).lower().replace("needs_reconnect", "")
+    other_h, _ = register(client, "health2@example.com")
+    assert client.get(f"/api/v1/organizations/{org_id}/integrations/health", headers=other_h).status_code in (403, 404)
+    assert client.get(f"/api/v1/organizations/{org_id}/integrations/health").status_code in (401, 403)

@@ -74,6 +74,41 @@ def upsert_connection(
     return connection
 
 
+PROVIDER_LABEL = {OAuthProvider.google_search_console: "Google Search Console", OAuthProvider.google_analytics: "Google Analytics"}
+
+
+def _alert_reconnect_needed(db: Session, connection: OAuthConnection) -> None:
+    """Tells the owner, once, at the moment a connection stops working (for example after the Google password was changed or access was revoked),
+    instead of every scheduled sync failing silently. Never raises: an alert must not hide the original problem."""
+    try:
+        from app.models.organization import Organization
+        from app.notifications.dispatch import notify_organization
+
+        organization = db.get(Organization, connection.organization_id)
+        if organization is None:
+            return
+        label = PROVIDER_LABEL.get(connection.provider, connection.provider.value)
+        notify_organization(
+            db, organization, website_id=None, event_type="integration_reconnect_needed", subject=f"{label} needs to be reconnected",
+            message=f"RankPilot can no longer read {label} for your workspace (Google stopped accepting the saved login, for example after a password change). "
+                    "Nothing is broken on your websites, but RankPilot's data from this source is going stale. Open Integrations and press Reconnect.",
+        )
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).exception("Could not send the reconnect alert")
+
+
+def connection_health(db: Session, organization_id: uuid.UUID) -> list[dict]:
+    """What the dashboard banner shows: each Google connection this workspace has had and whether RankPilot can still use it."""
+    rows = db.query(OAuthConnection).filter(OAuthConnection.organization_id == organization_id).all()
+    return [
+        {"provider": r.provider.value, "label": PROVIDER_LABEL.get(r.provider, r.provider.value), "status": r.status.value,
+         "needs_reconnect": r.status == OAuthConnectionStatus.error}  # a disconnect the owner chose is not an alert
+        for r in rows
+    ]
+
+
 def get_valid_access_token(
     db: Session,
     organization_id: uuid.UUID,
@@ -101,6 +136,7 @@ def get_valid_access_token(
     if not stored.get("refresh_token"):
         connection.status = OAuthConnectionStatus.error
         db.flush()
+        _alert_reconnect_needed(db, connection)
         raise LookupError("Access token expired and no refresh token is available; reconnect required.")
 
     try:
@@ -112,6 +148,7 @@ def get_valid_access_token(
         # exception that follows.
         connection.status = OAuthConnectionStatus.error
         db.commit()
+        _alert_reconnect_needed(db, connection)
         raise
     connection.encrypted_token_reference = _serialize(refreshed)
     connection.expires_at = refreshed.expires_at

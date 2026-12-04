@@ -4,7 +4,7 @@ import { SITE } from "./support/fakeApi";
 const ORG = "00000000-0000-4000-8000-000000000001";
 const summary = { id: "d1", keyword: "topic one", content_type: "blog_post", title: "All about topic one", slug: "topic-one", meta_description: "Meta", status: "needs_review", open_questions: ["[CONFIRM: phone number]"], internal_link_topics: ["services"], created_at: "2026-11-30T10:00:00Z", reviewed_at: null, review_note: null, words: 420 };
 
-async function open(page: import("@playwright/test").Page) {
+async function open(page: import("@playwright/test").Page, health = { broken: false }) {
   const reviewed: string[] = [];
   const published: string[] = [];
   const edited: string[] = [];
@@ -16,6 +16,7 @@ async function open(page: import("@playwright/test").Page) {
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: h });
     let json: unknown = { detail: "x" };
     if (p.endsWith("/me")) json = { user: { id: "u1", email: "o@example.com", is_platform_admin: false, is_super_admin: false, email_verified: true }, organizations: [{ id: ORG, name: "Org", slug: "org", role: "owner" }] };
+    else if (p.endsWith("/integrations/health")) json = { items: [], needs_attention: health.broken ? [{ provider: "google_search_console", label: "Google Search Console" }] : [] };
     else if (p.endsWith("/auto-publish")) { if (route.request().method() === "PUT") autoSaved.push(route.request().postData() ?? ""); json = { enabled: route.request().method() === "PUT" ? JSON.parse(route.request().postData() ?? "{}").enabled : false, delay_hours: 48, weekly_limit: 1, author_name: "Clinic", image_ref: "", disclaimer: "General information only.", scheduled: [], rules: { min_words: 500, min_delay_hours: 24, max_weekly_limit: 3 } }; }
     else if (p.endsWith("/content-drafts")) json = { items: [summary], counts: { active: 1, published: 3, rejected: 0 } };
     else if (route.request().method() === "PATCH") { edited.push(route.request().postData() ?? ""); json = { ...summary, status: "needs_review", open_questions: ["[CONFIRM: phone number]"], body_markdown: "## Hi\n\nEdited body **bold** [CONFIRM: phone number]\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))" }; }
@@ -83,4 +84,16 @@ test("automatic publishing is off by default and cannot be turned on without ack
   await expect.poll(() => autoSaved.length).toBe(1);
   expect(autoSaved[0]).toContain('"acknowledge_risk":true');
   await expect(panel).toContainText("Automatic publishing: ON");
+});
+
+
+test("a broken Google connection shows a red banner on the dashboard, and a healthy one shows none", async ({ page }) => {
+  await open(page, { broken: true });
+  await expect(page.getByTestId("reconnect-banner")).toContainText("Google Search Console needs to be reconnected");
+});
+
+test("no banner when every connection works", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTestId("draft")).toHaveCount(0);
+  await expect(page.getByTestId("reconnect-banner")).toHaveCount(0);
 });
